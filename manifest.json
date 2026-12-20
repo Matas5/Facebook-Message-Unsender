@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Shoot the Messenger",
+  "description": "Preview, count and unsend your own Messenger messages. Track daily progress and estimate remaining time across chats.",
+  "version": "8.6.7",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.messenger.com/*",
+        "https://*.facebook.com/messages/*"
+      ],
+      "js": [
+        "progress.js",
+        "phrase.js",
+        "resume-search.js",
+        "date-jump.js",
+        "main.js"
+      ],
+      "run_at": "document_end"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_icon": "icon.png",
+    "default_popup": "popup.html"
+  },
+  "permissions": [
+    "activeTab",
+    "storage",
+    "declarativeNetRequestWithHostAccess",
+    "debugger"
+  ],
+  "optional_host_permissions": [
+    "https://*.fbcdn.net/*"
+  ],
+  "host_permissions": [
+    "https://*.messenger.com/*",
+    "https://*.facebook.com/messages/*"
+  ],
+  "icons": {
+    "128": "icon.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self';"
+  }
+}

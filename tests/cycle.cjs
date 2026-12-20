@@ -1,0 +1,63 @@
+const vm=require('node:vm'),assert=require('node:assert/strict'),fs=require('fs');
+const box=()=>({width:10,height:10,left:0,top:0});
+function element(text,click) {
+ return {innerText:text,click,matches:()=>false,dispatchEvent(){},getAttribute:()=>null,getBoundingClientRect:box};
+}
+let observer,reads=0,scans=0,rows=[],page=0,position=800,overlay,selected,submitted=[];
+const more=element('More',()=>overlay=menu);
+const action=element('Unsend message',()=>overlay=dialog);
+const button=element('Unsend',()=>{submitted.push(selected);overlay=null;
+ if(selected%20===0 && submitted.filter(n=>n===selected).length===1) return;
+ const row = rows.find(r=>r.id===selected);
+ if(selected%2) row.getAttribute=()=> 'Message sent '+selected+' by You: You unsent a message';
+ else rows=rows.filter(r=>r!==row);
+ if(selected%2)observer?.([{type:'attributes',target:row}]);
+ else observer?.([{addedNodes:[],removedNodes:[row]}]);});
+const menu={...element(''),querySelectorAll:()=>[action]};
+const dialog={...element('Everyone will see'),isConnected:true,contains:b=>b===button,querySelectorAll:q=>q.includes('radio')?[]:[button]};
+const root={isConnected:true,clientHeight:400,scrollHeight:1200,getAttribute:()=> 'Messages in conversation with Test',querySelectorAll:()=>{scans++;return rows},querySelector:()=>rows[0],contains:e=>rows.includes(e),
+ get scrollTop(){return position},set scrollTop(n){position=n;if(n===0 && page<pages){page++;addPage();position=700}}};
+function addPage(){
+ for(let i=0;i<5;i++){
+ const id=page*5+i, incoming=page===2;
+ rows.unshift({id,nodeType:1,matches:()=>true,compareDocumentPosition(other){return id>other.id?4:2},...element(''),matches:()=>true,parentElement:root,contains:()=>false,scrollIntoView(){selected=id},querySelector:()=>null,querySelectorAll:()=>[more],getAttribute:()=> (++reads,'Message sent '+id+' by '+(incoming?'Other':'You')+': test message here')});observer?.([{addedNodes:[rows[0]],removedNodes:[]}]);
+ }
+}
+addPage();
+const ctx={window:{getComputedStyle:()=>({})},chrome:{runtime:{id:'test',onMessage:{addListener(){}}}},document:{addEventListener(){},removeEventListener(){},elementFromPoint:()=>null,querySelector:()=>root,querySelectorAll:q=>overlay && q.includes(overlay===menu?'menu':'dialog')?[overlay]:[],getElementById:()=>({firstElementChild:{},lastElementChild:{style:{}}})},location:{pathname:'/t/42'},setTimeout:fn=>queueMicrotask(fn),getComputedStyle:e=>({overflowY:e===root?'auto':'visible'}),MouseEvent:class{},PointerEvent:class{}};
+const pages=Number(process.argv[2]||80);
+ctx.MutationObserver=class{constructor(cb){observer=cb}observe(){}takeRecords(){return []}disconnect(){observer=null}};
+ctx.NodeFilter={SHOW_ELEMENT:1,FILTER_ACCEPT:1,FILTER_SKIP:3};
+ctx.Node={DOCUMENT_POSITION_FOLLOWING:4};
+ctx.document.createTreeWalker=r=>{
+ let arr=r===root?rows:[r],i=-1;
+ return {set currentNode(el){i=arr.indexOf(el)},nextNode(){return arr[++i]},previousNode(){return arr[--i]}};
+};
+let saved,refreshes=0,menuMiss=0;
+const original=rows.find(r=>r.id===1);
+original.querySelectorAll=()=>menuMiss++<40?[]:[more];
+ctx.location.reload=()=>assert.fail("ordinary reload");
+let verified=0;
+const history={local:{get:async()=>({}),set:async()=>{}},read:()=>({tracked:verified}),
+  send:async m=>{assert.equal(m.deleted,++verified);return {ok:true,data:{chats:{42:{count:verified}}}}}};
+ctx.chrome.storage={local:history.local};
+ctx.chrome.runtime.sendMessage=async m=>{if(m.action==="STM_HARD_RELOAD")refreshes++;if(m.action==='STM_VERIFIED')return history.send(m);if(m.resume)saved=m.resume;return {ok:true}};
+const dir='./';
+vm.runInNewContext(fs.readFileSync(dir+'progress.js','utf8')+'\n'+fs.readFileSync(dir+'phrase.js','utf8')+'\n'+fs.readFileSync(dir+'resume-search.js','utf8')+'\n'+fs.readFileSync(dir+'main.js','utf8'),ctx);
+(async()=>{
+ assert.ok(ctx.matchesOwnSearchResult('Example Sender\nhello\n3 years ago','Example Sender','hello'));
+ assert.ok(!ctx.matchesOwnSearchResult('Other\nhello\n3 years ago','Example Sender','hello'));
+ assert.ok(!ctx.matchesOwnSearchResult('Example Sender\nhello again\n3 years ago','Example Sender','hello'));
+ let config={stopAtLimit:false,senderName:'Example Sender'};
+ for(let cycle=1;cycle<=2;cycle++){
+ const marker=saved ? rows.find(r=>r.getAttribute('aria-label')===saved.target.fullLabel) : null;
+ const result=await ctx.run(false,1,false,false,true,false,false,!!saved,config,marker,false);
+ assert.equal(result,null);assert.equal(history.read("42").tracked,cycle*50);
+ assert.ok(menuMiss>40);
+ assert.equal(new Set(submitted).size,cycle*50);
+ assert.ok(!submitted.some(n=>n>=10 && n<=14));
+ if(cycle===1)assert.equal(submitted.filter(n=>n===0).length,2);
+ else assert.equal(saved.started,config.started);assert.equal(saved.deleted,cycle*50);assert.equal(refreshes,cycle);
+ config=saved;console.log('Verified checkpoint',saved.deleted,'after',saved.submitted,'submissions');
+ }
+})();

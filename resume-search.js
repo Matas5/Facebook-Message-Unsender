@@ -1,0 +1,401 @@
+const refreshInterval = 50;
+const manualStopLimit = 100;
+const normalizeResumeText = text => (text || '').replace(/\s+/g,' ').trim();
+const resumeRequest = (action, data={}) => chrome.runtime.sendMessage({action,...data});
+
+function resumeTarget(marker) {
+  const fullLabel = normalizeResumeText(marker?.getAttribute('aria-label'));
+  const [header,...body] = fullLabel.split(': ');
+  const phrase=body.join(': ');
+  if(!/^(?:Enter, )?Message sent .* by You$/i.test(header) || phrase.length>200 || removedText.test(phrase)) return null;
+  const clean=checkpointPhrase(phrase);
+  if(!clean) return null;
+  // Search with the cleaned phrase but verify the complete original message.
+  return {fullLabel,phrase};
+}
+
+// A snippet only nominates a result to inspect. It never authorizes
+// continuation; verifyResumeMarker checks the full outgoing row in the chat.
+function withoutResultAge(text) {
+  return normalizeResumeText(text).replace(/(?:\s*[·•]\s*|\s+)(?:\d+\s*(?:s|m|h|d|w|mo|y|sec|mins?|hours?|days?|weeks?|months?|years?)(?: ago)?|yesterday|today)$/i,'').trim();
+}
+function snippetOverlap(text,phrase) {
+  // Messenger can start in the middle, cut words and repeat fragments
+  // on either side of an ellipsis. Compare contiguous runs only.
+  const norm=s=>normalizeResumeText(s).normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu,' ').trim();
+  const target=norm(phrase);
+  if(!target) return 0;
+  let best=0;
+  for(const piece of text.split(/…|\.{2,}/)) {
+    const words=norm(piece).split(' ');
+    for(let i=0;i<words.length-1;i++) {
+      let run=words[i];
+      for(let j=i+1;j<words.length;j++) {
+        run+=' '+words[j];
+        if(!target.includes(run)) break;
+        if(run.length>=9) best=Math.max(best,run.length);
+      }
+    }
+  }
+  return best;
+}
+function searchNames(value) {
+  return [...new Set(normalizeResumeText(value).split(' • ').map(normalizeResumeText).filter(Boolean))];
+}
+function ownResultScore(text,senderName,phrase,separateSender=false) {
+  return Math.max(0,...searchNames(senderName).map(sender=>scoreSender(text,sender,phrase,separateSender)));
+}
+function scoreSender(text,sender,phrase,separateSender) {
+  const message=normalizeResumeText(phrase);
+  const row=normalizeResumeText(text);
+  const lines=(text || '').split(/\r?\n/).map(normalizeResumeText).filter(Boolean);
+  if(!sender || !message || !row.startsWith(sender+' ') ||
+     (lines[0]!==sender && !separateSender)) return 0;
+  const raw=row.slice(sender.length+1), body=withoutResultAge(raw);
+  if(raw===message || body===message) return 10000;
+  if(!/…|\.{2,}/.test(body) && body.length>=message.length) return 0;
+  return snippetOverlap(body,message);
+}
+function matchesOwnSearchResult(...args) {
+  return ownResultScore(...args)>0;
+}
+
+const resumeSearchInput=()=>visible(document,'input[placeholder="Search in conversation"]')[0];
+function resumeSearchPanes() {
+  const panes=[];
+  for(let pane=resumeSearchInput()?.parentElement;pane && !pane.contains(conversation());pane=pane.parentElement)
+    panes.push(pane);
+  return panes;
+}
+
+function ownSearchResults(phrase,senderName) {
+  const names=searchNames(senderName);
+  const selector=buttons+', a[href], [role="link"], [role="option"], [role="listitem"], [tabindex="0"]';
+  for(const pane of resumeSearchPanes()) {
+    if(!/\b\d+\+? results?\b/i.test(pane.innerText || '') &&
+       !/\b\d+\+? results?\b/i.test(pane.textContent || '')) continue;
+    const scores=new Map();
+    const candidates=visible(pane,selector).filter(el=>{
+      if(el.contains(resumeSearchInput()) || el.closest('form') || !enabled(el)) return false;
+      const text=el.innerText;
+      const labels=new Set([...el.querySelectorAll('span,div,strong,b')]
+        .filter(part=>isProbablyVisible(part)).map(part=>normalizeResumeText(part.innerText)));
+      // Bind each inline name to its own label. A prefix or an alias in
+      // someone else's message body cannot establish authorship.
+      const score=Math.max(0,...names.map(name=>scoreSender(text,name,phrase,labels.has(name))));
+      if(score) scores.set(el,score);
+      return !!score;
+    });
+    // Prefer the innermost complete result rather than a wrapper that may
+    // contain several controls. Keep the displayed newest-first order.
+    const rows=candidates.filter(el=>!candidates.some(other=>other!==el && el.contains(other)));
+    if(rows.length) return rows.sort((a,b)=>scores.get(b)-scores.get(a));
+  }
+  return [];
+}
+
+// Messenger can change the accessibility timestamp or the leading "Enter,"
+// hint when search highlights a row. Check authorship and complete body text
+// independently of the timestamp. Never accept a substring or incoming row.
+function resumeBodyMatches(marker,target) {
+  if(!marker || !mine(marker)) return false;
+  const name=normalizeResumeText(marker.getAttribute('aria-label'));
+  const [header,...body]=name.split(': ');
+  return / by You$/i.test(header) || /^Message from You$/i.test(header)
+    ? !!target.phrase && body.join(': ')===normalizeResumeText(target.phrase)
+    : false;
+}
+function resumeMarkerVisible(marker,root) {
+  if(!marker?.isConnected) return false;
+  const style=getComputedStyle(marker);
+  const rect=marker.getBoundingClientRect();
+  if(!rect.width || !rect.height || style.display==='none' || style.visibility==='hidden') return false;
+  const bounds=root.getBoundingClientRect();
+  let top=Math.max(0,bounds.top), bottom=Math.min(window.innerHeight,bounds.bottom);
+  let left=Math.max(0,bounds.left), right=Math.min(window.innerWidth,bounds.right);
+  // Use the row's own clipping ancestors, not a scroller inferred from
+  // another row, which can be wrong while search results are open.
+  for(let el=marker.parentElement;el && el!==root;el=el.parentElement) {
+    const style=getComputedStyle(el), r=el.getBoundingClientRect();
+    if(/auto|scroll|hidden|clip/.test(style.overflowY)) {
+      top=Math.max(top,r.top); bottom=Math.min(bottom,r.bottom);
+    }
+    if(/auto|scroll|hidden|clip/.test(style.overflowX)) {
+      left=Math.max(left,r.left); right=Math.min(right,r.right);
+    }
+  }
+  return Math.min(rect.bottom,bottom)>Math.max(rect.top,top) &&
+    Math.min(rect.right,right)>Math.max(rect.left,left);
+}
+function verifyResumeMarker(root,target) {
+  // Messenger can give the accessible message button a zero-sized box
+  // while drawing the highlight on a separate bubble in the same row.
+  const canonical=text=>normalizeResumeText(text).replace(/^Enter,\s*/i,'');
+  const candidates=markers(root).filter(el=>el.isConnected && resumeBodyMatches(el,target));
+  if(target.fullLabel) {
+    const exact=candidates.filter(el=>canonical(el.getAttribute('aria-label'))===canonical(target.fullLabel));
+    return exact.length===1 ? exact[0] : null;
+  }
+  // The read-only popup test only has a query, without a saved date.
+  if(candidates.length!==1) return null;
+  const marker=candidates[0];
+  const header=canonical(marker.getAttribute('aria-label')).split(': ')[0];
+  const date=header.replace(/^Message sent /,'').replace(/ by You$/,'');
+  const expected='At '+date+', You: '+normalizeResumeText(target.phrase)+', Highlighted';
+  const highlighted=all(root,'[aria-label$=", Highlighted"]').some(el=>
+    normalizeResumeText(el.getAttribute('aria-label'))===expected);
+  return highlighted || resumeMarkerVisible(marker,root) ? marker : null;
+}
+
+// A search jump can render the highlighted bubble with a different label or
+// replace its DOM node. Observe the actual chat viewport, not the search pane.
+function resumeViewport(root) {
+  const rows=all(root,messageSelector).filter(el=>resumeMarkerVisible(el,root));
+  const outgoing=rows.filter(mine);
+  return {root, outgoing, key:JSON.stringify(rows.map(el=>el.getAttribute('aria-label')))};
+}
+function resumeLanding(root,target,before) {
+  if(!root) return null;
+  const marker=verifyResumeMarker(root,target);
+  if(marker) return {marker,mode:'exact message',key:'exact:'+marker.getAttribute('aria-label')};
+  // A changed viewport alone cannot identify the intended checkpoint.
+  return null;
+}
+function searchList() {
+  // Stay within the conversation search sidebar, never the chat history.
+  for(const pane of resumeSearchPanes()) {
+    if(!/\b\d+\+? results?\b/i.test(pane.innerText || '')) continue;
+    const lists=[pane,...all(pane,'div,section,ul,[role="list"]')].filter(el=>
+      el.clientHeight>0 && el.scrollHeight>el.clientHeight+1 &&
+      /auto|scroll|overlay/.test(getComputedStyle(el).overflowY) &&
+      el.querySelector(buttons+', [role="option"], [role="link"], [tabindex="0"]'));
+    if(lists.length) return lists.sort((a,b)=>(b.scrollHeight-b.clientHeight)-(a.scrollHeight-a.clientHeight))[0];
+  }
+  return null;
+}
+
+async function selectResumePosition(target,senderName,checkChat,show=()=>{}) {
+  const query=resumeSearchInput()?.value;
+  const tried=new WeakSet();
+  const attempts=new Map();
+  const deadline=Date.now()+45000;
+  let idleSince=Date.now(), steps=0, lastTop=-1, lastHeight=-1;
+  while(true) {
+    checkChat();
+    if(Date.now()>deadline) throw Object.assign(Error('Could not verify the saved message within 45 seconds. Your position is saved.'),{retrySearch:true});
+    if(!query || resumeSearchInput()?.value!==query) throw Error('Conversation search changed.');
+    const matches=ownSearchResults(target.phrase,senderName);
+    const candidate=matches.find(el=>!tried.has(el));
+    if(candidate) {
+      candidate.scrollIntoView({block:'nearest'});
+      await wait(150);
+      checkChat();
+      if(resumeSearchInput()?.value!==query) throw Error('Conversation search changed.');
+      if(candidate.isConnected && ownSearchResults(target.phrase,senderName).includes(candidate)) {
+        // A re-render may replace a clicked result with a fresh node.
+        const list=searchList();
+        const offset=list && candidate.getBoundingClientRect && list.getBoundingClientRect
+          ? Math.round(list.scrollTop+candidate.getBoundingClientRect().top-list.getBoundingClientRect().top)
+          : list?.scrollTop;
+        const key=offset+'|'+matches.indexOf(candidate)+'|'+candidate.innerText;
+        const count=(attempts.get(key)||0)+1;
+        if(count>2) { tried.add(candidate); continue; }
+        attempts.set(key,count);
+        tried.add(candidate);
+        const landing=await openResumeResult(candidate,target,checkChat,show);
+        if(landing) return landing;
+        idleSince=Date.now();
+        continue;
+      }
+    }
+    const list=searchList();
+    if(list) {
+      if(list.scrollTop>lastTop || list.scrollHeight>lastHeight) {
+        idleSince=Date.now();
+        lastTop=list.scrollTop;
+        lastHeight=list.scrollHeight;
+      }
+      const next=Math.min(list.scrollTop+Math.max(1,Math.floor(list.clientHeight*0.75)),
+        list.scrollHeight-list.clientHeight);
+      if(next>list.scrollTop+0.5) {
+        list.scrollTop=next;
+        show('Searching older results for your exact message… '+(++steps)+' scrolls');
+      }
+    }
+    if(Date.now()-idleSince>12000)
+      throw Object.assign(Error('Search stopped loading results without a verified match from '+senderName+'.'),{retrySearch:true});
+    await wait(250);
+  }
+}
+
+async function openResumeResult(candidate,target,checkChat,show) {
+  const before=resumeViewport(conversation());
+  const partial=!withoutResultAge(candidate.innerText).endsWith(' '+normalizeResumeText(target.phrase));
+  show('Checking your matching search result…');
+  clickElement(candidate);
+  const deadline=Date.now()+30000;
+  let stableKey=null, stableSince=0;
+  do {
+    checkChat();
+    const root=conversation();
+    const landing=resumeLanding(root,target,before);
+    if(!landing && partial && Date.now()>deadline-22000) return null;
+    if(!landing && root && (partial || target.fullLabel) && Date.now()>deadline-27000) {
+      // The same reply can occur on different dates. Keep looking when
+      // Messenger explicitly highlights a different copy of our own text.
+      const suffix=', You: '+normalizeResumeText(target.phrase)+', Highlighted';
+      const other=all(root,'[aria-label$=", Highlighted"]').some(el=>
+        normalizeResumeText(el.getAttribute('aria-label')).endsWith(suffix));
+      if(other || (partial && all(root,'[aria-label$=", Highlighted"]').length)) return null;
+    }
+    const key=landing ? landing.mode+' '+landing.key : null;
+    if(key!==stableKey) { stableKey=key; stableSince=Date.now(); }
+    if(landing && Date.now()-stableSince >= (landing.marker ? 450 : 1800)) {
+      show('Search jump verified · '+landing.mode);
+      return {...landing,before};
+    }
+    await wait(125);
+  } while(Date.now()<deadline);
+  return null;
+}
+
+// Short queries are navigation hints only. Keep the saved label intact.
+function resumeQueries(phrase) {
+  const clean=checkpointPhrase(phrase)?.phrase;
+  if(!clean) return [];
+  const words=(clean.match(/[\p{L}\p{M}]+/gu)||[]).filter(w=>w.length>=5 && w.length<=32);
+  const seen=new Set([clean.toLowerCase()]);
+  const queries=[clean];
+  for(const word of words.sort((a,b)=>b.length-a.length)) {
+    if(seen.has(word.toLowerCase())) continue;
+    seen.add(word.toLowerCase());
+    queries.push(word);
+    if(queries.length===4) break;
+  }
+  return queries;
+}
+async function findResumeMessage(resume) {
+  const queries=resumeQueries(resume.target.phrase);
+  if(!queries.length) throw Error('The saved message needs at least two searchable words.');
+  const attempts=queries.map(query=>({query,neighbor:null}));
+  for(const neighbor of new Set(resume.target.neighbors || [])) {
+    const choices=resumeQueries(neighbor);
+    if(choices.length) attempts.push({neighbor,query:choices[1] || choices[0]});
+  }
+  let reason;
+  for(const [index,{query,neighbor}] of attempts.entries()) {
+    if(stopped || location.href!==resume.url) throw Error('Stopped or conversation changed.');
+    try {
+      const result=await findResumeByPhrase(resume,neighbor,query,index===0);
+      if(result) return result;
+    } catch(error) {
+      if(stopped || location.href!==resume.url || !error.retrySearch) throw error;
+      reason=error.message;
+    }
+    if(index+1<attempts.length) report('Trying another search · '+(index+2)+' of '+attempts.length);
+  }
+  throw Error('Could not verify the saved message after '+attempts.length+' searches. '+(reason||''));
+}
+async function findResumeByPhrase(resume,neighbor,query,first) {
+  const senderName=normalizeResumeText(resume.senderName);
+  const searchPhrase=neighbor || resume.target.phrase;
+  if(!query) throw Error('The saved message needs at least two searchable words.');
+  if(!senderName) throw Error('Set your Messenger search-result sender name in the extension before starting a refresh-and-resume run.');
+  const checkChat = () => {
+    if (stopped) throw Error('Stopped by you.');
+    const currentTitle=conversation()?.getAttribute('aria-label');
+    if(currentTitle && currentTitle!==resume.title) throw Error('Conversation changed during search.');
+    if (location.href!==resume.url) throw Error('The original conversation changed.');
+  };
+  async function waitFor(find, error, timeout=15000) {
+    const end=Date.now()+timeout;
+    do {
+      checkChat();
+      const found=find();
+      if(found) return found;
+      await wait(125);
+    } while(Date.now()<end);
+    throw Error(error);
+  }
+  await waitFor(()=>conversation()?.getAttribute('aria-label')===resume.title,
+    'Could not verify the original conversation after refresh.');
+  if(first && resume.target.day) {
+    const landed=await locateAfterDateJump(resume,checkChat);
+    checkChat();
+    if(landed) return landed;
+    report('Checking the saved message by phrase…');
+    await waitFor(()=>conversation()?.getAttribute('aria-label')===resume.title,
+      'Could not verify the conversation after date lookup.');
+  }
+  const findInput=resumeSearchInput;
+  if(!findInput()) {
+    // The info pane controls the conversation-specific search.
+    const findSearch=()=>visible(document,buttons).find(el=>label(el)==='Search');
+    if(!findSearch()) {
+      const info=await waitFor(()=>visible(document,'[aria-label="Conversation information"]')[0],
+        'Could not open conversation information.');
+      clickElement(info);
+    }
+    const search=await waitFor(findSearch,'Could not open Search in conversation.');
+    clickElement(search);
+  }
+  const input=await waitFor(findInput,'Could not find the conversation search field.');
+  // Populate and submit using the browser's keyboard input path, not DOM events.
+  checkChat();
+  report('Submitting the saved Messenger search using browser keyboard input…');
+  const submission=await resumeRequest('STM_SEARCH_ENTER',{phrase:query,url:resume.url});
+  checkChat();
+  function awaitingEnter() {
+    return resumeSearchPanes().some(pane=>/press\s+["“”']?enter["“”']?\s+to search/i.test(pane.innerText || ''));
+  }
+  const exactResults=()=>ownSearchResults(searchPhrase,senderName);
+  await wait(800);
+  checkChat();
+
+  if(awaitingEnter() || !submission?.ok) {
+    report('Automatic search submission needs help'+(submission?.error ? ': '+submission.error : '.')+
+      '\nClick the search field and press Enter. Waiting up to 60 seconds; no messages will be deleted until the saved result is verified.');
+  } else {
+    report('Waiting for the saved Messenger search result…');
+  }
+  const retry=message=>Object.assign(Error(message),{retrySearch:true});
+  // A stale empty state may briefly survive replacement of the query.
+  let emptySince=null;
+  const end=Date.now()+(submission?.ok ? 15000 : 60000);
+  while(true) {
+    checkChat();
+    const current=findInput();
+    if(current && current.value!==query) throw Error('Conversation search changed.');
+    if(current && !awaitingEnter()) {
+      const panes=resumeSearchPanes();
+      if(exactResults().length || panes.some(p=>/\b\d+\+? results?\b/i.test(p.innerText || ''))) break;
+      if(panes.some(p=>/No results found/i.test(p.innerText || ''))) {
+        emptySince ??= Date.now();
+        if(Date.now()-emptySince>=950) throw retry('Messenger returned no results.');
+      } else emptySince=null;
+    } else emptySince=null;
+    if(Date.now()>end) {
+      if(!submission?.ok) throw Error('Messenger search submission failed.');
+      throw retry('Messenger search timed out.');
+    }
+    await wait(125);
+  }
+  await wait(300);
+  checkChat();
+  if(neighbor) {
+    // Only the candidate text changes. Landing always requires the exact
+    // original label, timestamp and sender in the original conversation.
+    for(const candidate of exactResults().slice(0,2)) {
+      checkChat();
+      if(!candidate.isConnected || findInput()?.value!==query || conversation()?.getAttribute('aria-label')!==resume.title) return null;
+      const result=await openResumeResult(candidate,resume.target,checkChat,report);
+      if(result) return result;
+    }
+    return null;
+  }
+  return selectResumePosition(resume.target,senderName,()=>{
+    checkChat();
+    const currentTitle=conversation()?.getAttribute('aria-label');
+    if(currentTitle && currentTitle!==resume.title) throw Error('The original conversation changed during selection.');
+  },report);
+}

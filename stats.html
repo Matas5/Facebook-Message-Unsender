@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily statistics · Shoot the Messenger</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f8;color:#142e45;font:15px/1.5 system-ui;font-variant-numeric:tabular-nums}
+main{width:min(980px,94%);margin:38px auto}header,.row,article{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{margin-bottom:20px}h1,h2,p{margin:0}h1{font-size:32px;letter-spacing:-1px}h2{font-size:19px}
+small,p,caption{color:#51677b}small{font-size:13px}.brand{font-weight:700;color:#0c7468;letter-spacing:1.6px;text-transform:uppercase;font-size:12px}
+section,.cards div{background:white;border:1px solid #dce5eb;border-radius:16px;padding:22px;margin-bottom:16px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.cards strong{display:block;font-size:32px}
+.cards div:first-child{background:#123752;color:white}.cards div:first-child small{color:#b9e8e1}
+button,select{font:inherit;border:1px solid #d6e0e8;border-radius:8px;padding:7px 13px;background:#fff;color:inherit;cursor:pointer}
+button:hover,select:hover{background:#eef6fa}button.stop{color:#ae2939;border-color:#efc9cd}
+article{border-top:1px solid #e4ebf0;margin-top:12px;padding-top:12px}article div{flex:1;min-width:180px;overflow-wrap:anywhere}article small{display:block}
+table{width:100%;border-collapse:collapse;margin:15px 0}th,td{text-align:right;border-bottom:1px solid #e4ebf0;padding:12px 4px}th{font-size:13px;color:#51677b}th:first-child,td:first-child{text-align:left}
+.track{width:42%}i{display:block;border-radius:4px;background:#edf3f6;height:11px}i b{display:block;height:100%;background:#138779;border-radius:4px}
+#note{margin-top:12px}#error{color:#ae2939}#empty{text-align:center;padding:24px 0}
+@media(max-width:600px){.cards{gap:6px}.cards div,section{padding:12px}.cards strong{font-size:22px}.track{display:none}h1{font-size:26px}}
+#tile{color:#fff;background:#194e89}#tile:disabled{opacity:.55}
+article .phase{display:block;color:#12695e;font-weight:600;margin:3px 0}
+article .phase.waiting{color:#925000}
+#layoutNote{margin:8px 0;display:block}
+input,textarea{font:inherit;padding:8px;color:inherit;border:1px solid #bbcbd9;border-radius:8px;max-width:100%}
+form{margin:12px 0;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+form label[hidden]{display:none}form label{display:grid;gap:4px}#targetForm button{align-self:end}
+summary{font-weight:600;cursor:pointer;color:#12695e;margin-top:12px}
+form button{background:#123752;color:white}form button:hover{background:#194e89}
+#saved,#countResult{color:#12695e;font-weight:600}
+#dropFolders{padding:18px;border:2px dashed #7c9cae;border-radius:12px;background:#f4f9fc;text-align:center}#dropFolders.over{background:#d6f4ea;border-color:#12695e}#folderList div{display:flex;justify-content:space-between;align-items:center;margin:6px 0;overflow-wrap:anywhere}button:disabled{opacity:.55;cursor:default}
+</style></head>
+<body><main>
+<header><div><div class="brand">Shoot the Messenger</div><h1>Daily statistics</h1></div><small id="zone"></small></header>
+<p id="error" role="alert"></p>
+<div class="cards">
+<div><small>Today</small><strong id="today">—</strong></div>
+<div><small>Last 7 days</small><strong id="week">—</strong></div>
+<div><small>All verified</small><strong id="total">—</strong></div>
+</div>
+<section>
+<h2 id="forecast">Overall estimate</h2><p id="pace"></p>
+<form id="targetForm">
+<label>Overall sent messages<input type="number" step="1" min="1" max="9007199254740991" id="target" placeholder="Optional"></label>
+<button>Save total</button><span id="saved" role="status"></span></form>
+<p>Include verified messages and earlier adjustments. Clear the number and save to turn off estimates. Saving a total never starts or stops a run.</p>
+<details><summary>Import Messenger history</summary>
+<p>Drop one or more extracted Facebook folders together, or use Add folder repeatedly. Keep the original folder structure. Choose either HTML or JSON. Chrome may say “Upload” when granting access. Counting happens on this device.</p>
+<form id="counter">
+<label>Your sender names, one per line<textarea required rows="2" id="names" autocomplete="off"></textarea></label>
+<div style="width:100%"><div id="dropFolders"><strong>Drop Facebook export folders here</strong> <button type="button" id="addFolder">Add folder</button><input type="file" id="folder" webkitdirectory multiple hidden></div>
+<div id="folderList"></div><small role="status" id="folderNote"></small></div>
+<button id="calculate">Review export</button></form>
+<p id="countResult" role="status"></p>
+<div id="review" hidden>
+<p>Saving replaces the previous index, links and overall target. Stored locally are chat names, IDs, counts, sampled search words and times. Search sends selected terms to Messenger.</p>
+<button id="saveIndex">Save local index and total</button><button id="discard">Discard preview</button>
+</div>
+<small>Counts sender entries, including attachments and possible removal notices. Missing history and shared names can affect the count. Review the total before saving.</small>
+</details></section>
+<section>
+<h2>Deletion history</h2>
+<p id="accounted"></p><p id="byChat" style="white-space:pre-line"></p>
+<details><summary>Previously deleted messages</summary>
+<small>Enter the total removed before tracking, excluding verified counts from all browsers. The number replaces the earlier adjustment for this chat. Use unassigned only for amounts outside chat adjustments.</small>
+<form id="manual"><label>Chat<select id="priorChat" style="max-width:320px"></select></label>
+<label id="customWrap" hidden>Numeric chat ID<input id="customId" pattern="[0-9]{1,32}"></label>
+<label>Previously deleted<input type="number" step="1" min="0" max="10000000000" required id="earlier"></label>
+<button>Save adjustment</button></form>
+<p id="adjusted" role="status"></p></details>
+<details open><summary>Transfer statistics</summary>
+<p id="localInfo"></p><button id="downloadStats">Export this browser’s statistics</button>
+<p id="sources"></p>
+<small>Files contain chat IDs, counts, dates and timing. Use the same Facebook account. Each source is counted once. Only this browser’s own records are exported.</small>
+<form id="transferForm"><label>Statistics file<input type="file" id="statsFile" accept=".json" required></label>
+<button disabled id="merge">Merge statistics</button></form>
+<p role="status" id="transferStatus"></p></details></section>
+<section id="library"  hidden>
+<div class="row"><h2>Imported chats</h2><button id="forget">Remove import</button></div>
+<p id="coverage"></p>
+<small>Time uses your overall measured pace. Link unmatched chats from the extension popup to track removals and search by date.</small>
+<div style="margin-top:12px"><input type="search" placeholder="Filter chats" aria-label="Filter chats" id="filter"></div>
+<div style="max-height:380px;overflow:auto"><table><thead><tr><th>Chat</th><th>Sent</th><th>Verified since baseline</th><th>Earlier</th><th>Left</th><th>Time</th><th>Oldest verified deleted</th><th>Search words</th></tr></thead><tbody id="chatRows"></tbody></table></div>
+</section>
+<section><div class="row"><h2 id="active">Active tabs</h2><button id="tile" hidden>Show both side by side</button></div><small id="layoutNote" role="status">A background tab can keep working. If Messenger pauses, show the tab to continue.</small><div id="runs"></div></section>
+<section><div class="row"><h2>Verified deletions by day</h2><select aria-label="Period" id="period"><option value="7">Last 7 days</option><option selected value="30">Last 30 days</option><option value="0">All dates</option></select></div>
+<table><thead><tr><th>Date</th><th class="track"></th><th>Chats</th><th>Deleted</th></tr></thead><tbody id="days"></tbody></table>
+<p id="empty" hidden>No dated deletions yet. Your first verified removal will appear here.</p>
+<p id="note"></p><small>Dates reflect when you unsent each message in local time. Counts from all tabs are combined. Manual adjustments are excluded.</small></section>
+</main><script src="progress.js"></script><script src="export.js"></script><script src="transfer.js"></script><script src="stats.js"></script><script src="folders.js"></script><script src="totals.js"></script><script src="export-stats.js"></script><script src="migration.js"></script></body></html>

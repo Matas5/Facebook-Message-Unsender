@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Shoot the Messenger</title>
+<style>
+*{box-sizing:border-box}
+body{width:360px;margin:0;padding:16px;font:14px/1.45 system-ui;color:#142e45}
+header,label,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+h1{font-size:17px;margin:0;letter-spacing:-.4px}
+button,input,textarea,select{font:inherit;color:inherit;background:white;border:1px solid #c8d4df;border-radius:8px;padding:7px}
+button{width:100%;margin-top:7px;cursor:pointer;font-weight:600}
+button:hover{background:#edf4fa}
+#Stats{width:auto;color:#12695e;margin:0}
+section{margin:12px 0;padding:12px;background:#eef4f8;border-radius:10px}
+#Overall{font-weight:700;color:#12695e}
+small,#Rate,#LastRun{display:block;color:#50657a;font-size:12px}
+#status,#LastRun,#Remote section,#Phrase{white-space:pre-line;overflow-wrap:anywhere}
+textarea{width:100%;resize:vertical}
+label{margin:8px 0}
+input[type=checkbox]{width:17px;height:17px;accent-color:#12695e}
+#Delay{width:78px}
+#RemoveMessages,#Stop,#Remote button{background:#ad243d;color:white;border:0;padding:10px}
+#RemoveMessages:hover,#Stop:hover{background:#8c1b31}
+#Preview{background:#123752;color:white}
+details{border-top:1px solid #dce5eb;margin-top:10px}
+summary{cursor:pointer;padding:9px 0 2px;font-weight:600}
+</style></head><body>
+<header><h1>Shoot the Messenger</h1><button id="Stats">Statistics</button></header>
+<section><div id="Overall"></div><div id="Rate"></div><small id="chatPace"></small></section>
+<div id="Local">
+<div id="status" role="status">Checking this tab…</div>
+<button id="ReloadChat" hidden>Reload Messenger tab</button>
+<button id="Stop" hidden>Stop current run</button>
+<div class="row"><button id="Preview">Preview menu</button><button id="Count">Count in chat</button></div>
+<small>Neither action deletes messages.</small>
+<label for="SenderName">Your names in this chat</label>
+<textarea id="SenderName" rows="2" placeholder="One exact search result name per line" maxlength="800" autocomplete="off"></textarea>
+<label>Start from here <input type="checkbox" id="StartFromHere"></label>
+<small>Includes nearby loaded messages and older history.</small>
+<button id="RemoveMessages">Unsend my messages for everyone</button>
+<small>Permanent after confirmation. Reloads around every 50 removals by default.</small>
+<details><summary>Resume and history</summary>
+<div id="LastRun"></div>
+<section id="Checkpoint" hidden><strong>Saved position</strong><div id="CheckpointText"></div>
+<button id="LocateSaved">Find saved message</button><button id="ReloadLocate">Reload and find</button>
+<button id="RevealCheckpoint" aria-expanded="false">Reveal last phrase</button>
+<div id="PhraseDetails" hidden><div id="Phrase"></div><button id="CopyCheckpoint">Copy search phrase</button><button id="ForgetCheckpoint">Forget saved phrase</button></div></section>
+<button id="SaveLoaded">Save latest loaded outgoing text</button>
+<small>Replaces this chat’s saved position. These tools do not delete messages.</small>
+<div id="mapping" hidden><label for="imported">Linked export conversation</label>
+<select id="imported" style="width:100%"></select><button id="link">Save link</button><small id="linkStatus" role="status"></small></div>
+<label>Go to date <input id="JumpDate" type="date" required></label>
+<button id="QuickDate" hidden>Jump using export</button><button id="Jump">Find by scrolling</button><small id="JumpHint">Distant dates can take time to load.</small>
+</details>
+<details><summary>Run settings</summary>
+<label>Batch action <select id="BatchAction"><option value="refresh">Reload after 50</option><option value="stop">Stop after 100</option><option value="continue">Keep going</option></select></label>
+<label>Continue in background <input type="checkbox" id="Background" checked></label>
+<label>Speed <select id="Speed"><option value="fast">Fast</option><option value="normal">Normal</option></select></label>
+<label>Batch pause in seconds <input id="Delay" type="number" min="1" max="300" value="1"></label>
+<label>Skip media downloads <input type="checkbox" id="Media" disabled></label>
+</details></div><div id="Remote"></div>
+<script src="progress.js"></script><script src="phrase.js"></script><script src="popup.js"></script></body></html>

@@ -1,0 +1,11 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const c={};
+vm.runInNewContext(['progress.js','transfer.js'].map(x=>fs.readFileSync(x,'utf8')).join('\n'),c);
+const source='12345678-4321-1234-4321-123456789013';
+const input={format:'stm-statistics-v1',source,chats:{42:2},prior:{},days:{},other:0,count:2,ms:2000,oldestDeleted:{42:'2021-08-12'}};
+const data={chats:{42:{count:4,oldestDeleted:'2022-01-01'}}};
+c.mergeSource(data,input,'12345678-4321-1234-4321-123456789012');
+assert.equal(c.combinedStats(data).chats['42'].oldestDeleted,'2021-08-12');
+assert.throws(()=>c.validateSnapshot({...input,oldestDeleted:{42:'2021-02-30'}}));
+assert.equal(c.validateSnapshot({...input,oldestDeleted:undefined}).oldestDeleted['42'],undefined);
+console.log('Verified dates merge and legacy files remain supported');
