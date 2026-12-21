@@ -192,7 +192,9 @@ function bracketedCheckpointFallback(root,target) {
   const gaps=all(root,'[aria-label*="Messages are missing"]');
   for(let i=0;i<rows.length-1;i++) {
     const older=rows[i], newer=rows[i+1];
-    if(oldestDate([older])!==target.day || oldestDate([newer])!==target.day) continue;
+    // At least one neighboring row must be on the checkpoint's day. Sparse
+    // conversations can have their previous (or next) message on another day.
+    if(oldestDate([older])!==target.day && oldestDate([newer])!==target.day) continue;
     const lo=messageMinute(older.getAttribute('aria-label'));
     const hi=messageMinute(newer.getAttribute('aria-label'));
     // The saved minute may contain other incoming or outgoing rows even when
@@ -276,6 +278,9 @@ async function selectResumePosition(target,senderName,checkChat,show=()=>{}) {
     checkChat();
     if(Date.now()>deadline) throw Object.assign(Error('Could not verify the saved message within 45 seconds. Your position is saved.'),{retrySearch:true});
     if(!query || resumeSearchInput()?.value!==query) throw Error('Conversation search changed.');
+    const root=conversation();
+    const loaded=resumeLanding(root,target,null) || deletedCheckpointFallback(root,target) || bracketedCheckpointFallback(root,target);
+    if(loaded) return loaded;
     const matches=ownSearchResults(target.phrase,senderName);
     const candidate=matches.find(el=>!tried.has(el));
     if(candidate) {
@@ -422,7 +427,7 @@ async function findResumeByPhrase(resume,neighbor,query,first) {
     const landed=await locateAfterDateJump(resume,checkChat);
     checkChat();
     if(landed) return landed;
-    const boundary=deletedCheckpointFallback(conversation(),resume.target);
+    const boundary=deletedCheckpointFallback(conversation(),resume.target) || bracketedCheckpointFallback(conversation(),resume.target);
     if(boundary) return boundary;
     report('Checking the saved message by phrase…');
     await waitFor(()=>conversation()?.getAttribute('aria-label')===resume.title,
