@@ -195,7 +195,10 @@ function bracketedCheckpointFallback(root,target) {
     if(oldestDate([older])!==target.day || oldestDate([newer])!==target.day) continue;
     const lo=messageMinute(older.getAttribute('aria-label'));
     const hi=messageMinute(newer.getAttribute('aria-label'));
-    if(lo===null || hi===null || !(lo<wanted && wanted<hi) || hi-lo>4*60*60*1000) continue;
+    // The saved minute may contain other incoming or outgoing rows even when
+    // the checkpoint itself is gone. Start from the first later minute so the
+    // entire checkpoint minute remains inside the overlapping scan.
+    if(lo===null || hi===null || !(lo<=wanted && wanted<hi)) continue;
     if(gaps.some(gap=>(older.compareDocumentPosition(gap)&Node.DOCUMENT_POSITION_FOLLOWING) &&
        (gap.compareDocumentPosition(newer)&Node.DOCUMENT_POSITION_FOLLOWING))) continue;
     return {marker:newer,mode:'overlapping nearby history',overlapBoundary:true,

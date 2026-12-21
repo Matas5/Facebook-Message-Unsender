@@ -79,4 +79,18 @@ vm.runInNewContext(fs.readFileSync(dir+'progress.js','utf8')+'\n'+fs.readFileSyn
  assert.ok(!submitted.includes(4001));
  assert.ok(submitted.includes(2101));
  console.log('Automatic deleted-boundary handoff processes same-minute and older messages');
+ // A missing checkpoint can also be bracketed by a later incoming message.
+ // The automatic handoff must process outgoing messages up to that boundary.
+ verified=0;submitted=[];saved=null;page=pages;
+ rows=[makeRow(5001,'9:00')];
+ for(let i=0;i<47;i++) rows.push(makeRow(5101+i,'10:00'));
+ for(let i=0;i<3;i++) rows.push(makeRow(6001+i,'4:13'));
+ const incoming=makeRow(9997,'4:18');
+ incoming.getAttribute=()=> 'Message sent October 26, 2026, 4:18 PM by Other: later message';
+ rows.push(incoming,makeRow(7001,'4:19'));
+ await ctx.run(false,1,false,false,true,false,false,true,{senderName:'Example Sender'},incoming,false,null,false,true);
+ assert.ok([6001,6002,6003].every(id=>submitted.includes(id)));
+ assert.ok(!submitted.includes(7001));
+ assert.ok(!submitted.includes(9997));
+ console.log('Automatic overlap handoff handles a later incoming boundary');
 })();
