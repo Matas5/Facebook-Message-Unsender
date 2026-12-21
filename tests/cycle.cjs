@@ -71,6 +71,7 @@ vm.runInNewContext(fs.readFileSync(dir+'progress.js','utf8')+'\n'+fs.readFileSyn
  rows=[makeRow(2001,'12:42')];
  for(let i=0;i<47;i++) rows.push(makeRow(2101+i,'12:43'));
  const boundary=makeRow(9999,'12:44','Deleted message');rows.push(boundary);
+ rows.push(makeRow(9998,'12:44','Deleted message'));
  for(let i=0;i<3;i++) rows.push(makeRow(3001+i,'12:44'));
  rows.push(makeRow(4001,'12:45'));
  await ctx.run(false,1,false,false,true,false,false,true,{senderName:'Example Sender'},boundary,false,null,false,true);

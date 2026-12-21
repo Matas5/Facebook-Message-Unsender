@@ -162,9 +162,9 @@ function resumeLanding(root,target,before) {
   return null;
 }
 
-// If the original row now explicitly says it was deleted, resume from an
-// adjacent outgoing row. A search snippet alone is never sufficient: require
-// exactly one deleted outgoing row at the saved date and minute in the chat.
+// If the original row is unavailable, an outgoing deleted placeholder at its
+// saved date and minute supplies a time boundary. Several placeholders in the
+// same minute are fine: resume includes the whole minute, not a particular row.
 function deletedCheckpointFallback(root,target) {
   if(!root || !target.day || !target.fullLabel) return null;
   const minute=resumeMinute(target.fullLabel);
@@ -176,7 +176,7 @@ function deletedCheckpointFallback(root,target) {
     return / by You$/i.test(head) && removedText.test(body.join(': ')) &&
       oldestDate([row])===target.day && resumeMinute(label)===minute;
   });
-  if(deleted.length!==1) return null;
+  if(!deleted.length) return null;
   return {marker:deleted[0],mode:'deleted checkpoint boundary',deletedBoundary:true,
     key:'deleted:'+target.fullLabel};
 }
@@ -396,6 +396,8 @@ async function findResumeByPhrase(resume,neighbor,query,first) {
     const landed=await locateAfterDateJump(resume,checkChat);
     checkChat();
     if(landed) return landed;
+    const boundary=deletedCheckpointFallback(conversation(),resume.target);
+    if(boundary) return boundary;
     report('Checking the saved message by phrase…');
     await waitFor(()=>conversation()?.getAttribute('aria-label')===resume.title,
       'Could not verify the conversation after date lookup.');
