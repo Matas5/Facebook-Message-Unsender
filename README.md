@@ -28,6 +28,10 @@ In my tests, the extension processed approximately **1,470 messages per hour in 
 
 ## Statistics and export
 
+For the best results, import your exported Messenger messages.
+
+To export them, open Facebook **Settings → Accounts Center → Your information and permissions → Export your information**. Create an export for your Facebook profile, choose **Messages**, select **All time** and **JSON**, and export to your device. When it is ready, download and extract all ZIP parts, then add the extracted folders under **Statistics → Import Messenger history**.
+
 Open **Statistics** to see verified removals and estimates. You can enter an overall sent-message total manually, or import an extracted Facebook Messages export (JSON or English HTML) to get per-chat estimates and date lookup. Importing is optional and files are read locally. Estimates depend on what the export contains and may be incomplete.
 
 Statistics can also be exported and merged into another browser installation. Keep exports and statistics files private; they can contain chat identifiers and other personal data.
