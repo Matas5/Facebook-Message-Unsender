@@ -42,16 +42,19 @@ function snippetOverlap(text,phrase) {
 function searchNames(value) {
   return [...new Set(normalizeResumeText(value).split(' • ').map(normalizeResumeText).filter(Boolean))];
 }
+const foldSender = value => normalizeResumeText(value).normalize('NFC').toLowerCase();
 function ownResultScore(text,senderName,phrase,separateSender=false) {
   return Math.max(0,...searchNames(senderName).map(sender=>scoreSender(text,sender,phrase,separateSender)));
 }
 function scoreSender(text,sender,phrase,separateSender) {
   const message=normalizeResumeText(phrase);
-  const row=normalizeResumeText(text);
+  const row=normalizeResumeText(text).normalize('NFC');
+  const name=normalizeResumeText(sender).normalize('NFC');
   const lines=(text || '').split(/\r?\n/).map(normalizeResumeText).filter(Boolean);
-  if(!sender || !message || !row.startsWith(sender+' ') ||
-     (lines[0]!==sender && !separateSender)) return 0;
-  const raw=row.slice(sender.length+1), body=withoutResultAge(raw);
+  if(!name || !message || row[name.length]!==' ' ||
+     foldSender(row.slice(0,name.length))!==foldSender(name) ||
+     (foldSender(lines[0])!==foldSender(name) && !separateSender)) return 0;
+  const raw=row.slice(name.length+1), body=withoutResultAge(raw);
   if(raw===message || body===message) return 10000;
   if(!/…|\.{2,}/.test(body) && body.length>=message.length) return 0;
   return snippetOverlap(body,message);
@@ -79,10 +82,10 @@ function ownSearchResults(phrase,senderName) {
       if(el.contains(resumeSearchInput()) || el.closest('form') || !enabled(el)) return false;
       const text=el.innerText;
       const labels=new Set([...el.querySelectorAll('span,div,strong,b')]
-        .filter(part=>isProbablyVisible(part)).map(part=>normalizeResumeText(part.innerText)));
+        .filter(part=>isProbablyVisible(part)).map(part=>foldSender(part.innerText)));
       // Bind each inline name to its own label. A prefix or an alias in
       // someone else's message body cannot establish authorship.
-      const score=Math.max(0,...names.map(name=>scoreSender(text,name,phrase,labels.has(name))));
+      const score=Math.max(0,...names.map(name=>scoreSender(text,name,phrase,labels.has(foldSender(name)))));
       if(score) scores.set(el,score);
       return !!score;
     });
