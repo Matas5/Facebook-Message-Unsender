@@ -180,6 +180,29 @@ function deletedCheckpointFallback(root,target) {
   return {marker:deleted[0],mode:'deleted checkpoint boundary',deletedBoundary:true,
     key:'deleted:'+target.fullLabel};
 }
+
+// Some encrypted histories omit the checkpoint and its deleted placeholder.
+// If the loaded history brackets the saved time, restart at the newer row so
+// the run overlaps the interval. Never cross an explicit missing-history marker.
+function bracketedCheckpointFallback(root,target) {
+  if(!root || !target.day || !target.fullLabel) return null;
+  const wanted=messageMinute(target.fullLabel);
+  if(wanted===null) return null;
+  const rows=all(root,messageSelector);
+  const gaps=all(root,'[aria-label*="Messages are missing"]');
+  for(let i=0;i<rows.length-1;i++) {
+    const older=rows[i], newer=rows[i+1];
+    if(oldestDate([older])!==target.day || oldestDate([newer])!==target.day) continue;
+    const lo=messageMinute(older.getAttribute('aria-label'));
+    const hi=messageMinute(newer.getAttribute('aria-label'));
+    if(lo===null || hi===null || !(lo<wanted && wanted<hi) || hi-lo>4*60*60*1000) continue;
+    if(gaps.some(gap=>(older.compareDocumentPosition(gap)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+       (gap.compareDocumentPosition(newer)&Node.DOCUMENT_POSITION_FOLLOWING))) continue;
+    return {marker:newer,mode:'overlapping nearby history',overlapBoundary:true,
+      key:'overlap:'+normalizeResumeText(newer.getAttribute('aria-label'))};
+  }
+  return null;
+}
 function searchList() {
   // Stay within the conversation search sidebar, never the chat history.
   for(const pane of resumeSearchPanes()) {
@@ -307,7 +330,7 @@ async function openResumeResult(candidate,target,checkChat,show) {
     const landing=resumeLanding(root,target,before);
     if(!landing && partial && Date.now()>deadline-6000) {
       const nearby=await findNearbyResumeMarker(target,checkChat,show);
-      return nearby || deletedCheckpointFallback(conversation(),target);
+      return nearby || deletedCheckpointFallback(conversation(),target) || bracketedCheckpointFallback(conversation(),target);
     }
     if(!landing && root && (partial || target.fullLabel) && Date.now()>deadline-9000) {
       // The same reply can occur on different dates. Keep looking when
@@ -316,7 +339,7 @@ async function openResumeResult(candidate,target,checkChat,show) {
       const other=all(root,'[aria-label$=", Highlighted"]').some(el=>
         normalizeResumeText(el.getAttribute('aria-label')).endsWith(suffix));
       if(other || (partial && all(root,'[aria-label$=", Highlighted"]').length))
-        return deletedCheckpointFallback(root,target);
+        return deletedCheckpointFallback(root,target) || bracketedCheckpointFallback(root,target);
     }
     const key=landing ? landing.mode+' '+landing.key : null;
     if(key!==stableKey) { stableKey=key; stableSince=Date.now(); }
@@ -326,7 +349,7 @@ async function openResumeResult(candidate,target,checkChat,show) {
     }
     await wait(125);
   } while(Date.now()<deadline);
-  return await findNearbyResumeMarker(target,checkChat,show) || deletedCheckpointFallback(conversation(),target);
+  return await findNearbyResumeMarker(target,checkChat,show) || deletedCheckpointFallback(conversation(),target) || bracketedCheckpointFallback(conversation(),target);
 }
 
 // Short queries are navigation hints only. Keep the saved label intact.

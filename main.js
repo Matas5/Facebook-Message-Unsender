@@ -1213,7 +1213,7 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
 }
 // Keep the furthest point reached when Messenger remounts newer rows.
 function messageMinute(label) {
-  const stamp=Date.parse(normalizeResumeText(label).split(': ')[0].replace(/^(?:Enter,\s*)?Message sent\s+/i,'').replace(/ by You$/i,''));
+  const stamp=Date.parse(normalizeResumeText(label).split(': ')[0].replace(/^(?:Enter,\s*)?Message sent\s+/i,'').replace(/ by .+$/i,''));
   return Number.isFinite(stamp) && stamp>=Date.UTC(2004,0) ? stamp : null;
 }
 function resumeShouldMarkSeen(boundary,marker,deletedBoundary) {
@@ -1347,10 +1347,10 @@ async function executeRun(settings, context, resume=null) {
       const current=conversation();
       if(stopped || location.href!==context.url || !current || current.getAttribute('aria-label')!==context.title)
         throw Error('Lookup stopped or conversation changed.');
-      const found=landing.deletedBoundary ? deletedCheckpointFallback(current,target)?.marker : verifyResumeMarker(current,target);
+      const found=landing.deletedBoundary ? deletedCheckpointFallback(current,target)?.marker : landing.overlapBoundary ? bracketedCheckpointFallback(current,target)?.marker : verifyResumeMarker(current,target);
       if(!found) throw Error('Could not verify the saved message.');
       found.scrollIntoView({block:'center',behavior:'instant'});
-      text=landing.deletedBoundary ? 'Saved message was deleted. Found its time boundary · '+saved.time+'\nNo deletions. Resume includes all outgoing messages from that minute.' :
+      text=landing.overlapBoundary ? 'Found nearby history after the saved time. Resume will overlap the saved position.\nNo deletions. Messenger may not load every message.' : landing.deletedBoundary ? 'Saved message was deleted. Found its time boundary · '+saved.time+'\nNo deletions. Resume includes all outgoing messages from that minute.' :
         'Found your exact message · '+saved.time+'\nNo deletions. Start from here includes nearby newer messages.';
       return;
     }
@@ -1367,13 +1367,13 @@ async function executeRun(settings, context, resume=null) {
       const root=conversation();
       if(!root || root.getAttribute('aria-label')!==resume.title) throw Error('Conversation changed before handoff.');
       // Reacquire from the live DOM. Do not compare stale node identity.
-      const current=landing.deletedBoundary ? deletedCheckpointFallback(root,resume.target) : resumeLanding(root,resume.target,landing.before);
+      const current=landing.deletedBoundary ? deletedCheckpointFallback(root,resume.target) : landing.overlapBoundary ? bracketedCheckpointFallback(root,resume.target) : resumeLanding(root,resume.target,landing.before);
       if(!current) throw Error('Search position was lost before handoff.');
       marker=current.marker;
       report('Starting deletion loop · '+current.mode+'\nDeleted this session: '+(resume.deleted||0));
     }
     text=await run(preview,delay,scan,one,fast,countOnly,benchmark,
-      !!resume || startFromHere,settings.recycle ?? resume,marker,settings.stopAtLimit,settings.jumpDate,settings.quickDate,!!landing?.deletedBoundary);
+      !!resume || startFromHere,settings.recycle ?? resume,marker,settings.stopAtLimit,settings.jumpDate,settings.quickDate,!!(landing?.deletedBoundary || landing?.overlapBoundary));
   } catch(error) {
     text=resume ? 'Automatic resume stopped. '+error.message+' Use the saved resume point to continue manually.' : error.message;
   } finally {
