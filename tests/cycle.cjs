@@ -60,4 +60,22 @@ vm.runInNewContext(fs.readFileSync(dir+'progress.js','utf8')+'\n'+fs.readFileSyn
  else assert.equal(saved.started,config.started);assert.equal(saved.deleted,cycle*50);assert.equal(refreshes,cycle);
  config=saved;console.log('Verified checkpoint',saved.deleted,'after',saved.submitted,'submissions');
  }
+ // Simulate automatic handoff from an unsent checkpoint. Three outgoing rows
+ // after the placeholder share its minute and must still be processed.
+ verified=0;submitted=[];saved=null;page=pages;
+ const makeRow=(id,time,body='test message here')=>({id,nodeType:1,isConnected:true,
+   ...element(''),matches:()=>true,parentElement:root,contains:()=>false,
+   compareDocumentPosition(other){return rows.indexOf(this)<rows.indexOf(other)?4:2},
+   scrollIntoView(){selected=id},querySelector:()=>null,querySelectorAll:()=>[more],
+   getAttribute:()=>`Message sent October 26, 2026, ${time} PM by You: ${body}`});
+ rows=[makeRow(2001,'12:42')];
+ for(let i=0;i<47;i++) rows.push(makeRow(2101+i,'12:43'));
+ const boundary=makeRow(9999,'12:44','Deleted message');rows.push(boundary);
+ for(let i=0;i<3;i++) rows.push(makeRow(3001+i,'12:44'));
+ rows.push(makeRow(4001,'12:45'));
+ await ctx.run(false,1,false,false,true,false,false,true,{senderName:'Example Sender'},boundary,false,null,false,true);
+ assert.ok([3001,3002,3003].every(id=>submitted.includes(id)));
+ assert.ok(!submitted.includes(4001));
+ assert.ok(submitted.includes(2101));
+ console.log('Automatic deleted-boundary handoff processes same-minute and older messages');
 })();

@@ -161,6 +161,25 @@ function resumeLanding(root,target,before) {
   // A changed viewport alone cannot identify the intended checkpoint.
   return null;
 }
+
+// If the original row now explicitly says it was deleted, resume from an
+// adjacent outgoing row. A search snippet alone is never sufficient: require
+// exactly one deleted outgoing row at the saved date and minute in the chat.
+function deletedCheckpointFallback(root,target) {
+  if(!root || !target.day || !target.fullLabel) return null;
+  const minute=resumeMinute(target.fullLabel);
+  if(minute===null) return null;
+  const rows=all(root,messageSelector);
+  const deleted=rows.filter(row=>{
+    const label=normalizeResumeText(row.getAttribute('aria-label'));
+    const [head,...body]=label.split(': ');
+    return / by You$/i.test(head) && removedText.test(body.join(': ')) &&
+      oldestDate([row])===target.day && resumeMinute(label)===minute;
+  });
+  if(deleted.length!==1) return null;
+  return {marker:deleted[0],mode:'deleted checkpoint boundary',deletedBoundary:true,
+    key:'deleted:'+target.fullLabel};
+}
 function searchList() {
   // Stay within the conversation search sidebar, never the chat history.
   for(const pane of resumeSearchPanes()) {
@@ -170,6 +189,53 @@ function searchList() {
       /auto|scroll|overlay/.test(getComputedStyle(el).overflowY) &&
       el.querySelector(buttons+', [role="option"], [role="link"], [tabindex="0"]'));
     if(lists.length) return lists.sort((a,b)=>(b.scrollHeight-b.clientHeight)-(a.scrollHeight-a.clientHeight))[0];
+  }
+  return null;
+}
+
+// Search sometimes opens the correct day while leaving the selected message
+// just outside the mounted history. Inspect a few adjacent history pages, but
+// accept only the original full outgoing label (including its timestamp).
+async function findNearbyResumeMarker(target,checkChat,show) {
+  if(!target.day || !target.fullLabel) return null;
+  const minute=resumeMinute(target.fullLabel);
+  if(minute===null) return null;
+  let direction;
+  for(let page=0;page<4;page++) {
+    checkChat();
+    const root=conversation();
+    if(!root) return null;
+    const exact=verifyResumeMarker(root,target);
+    if(exact) return {marker:exact,mode:'exact message',key:'exact:'+exact.getAttribute('aria-label')};
+    const rows=all(root,messageSelector);
+    const times=rows.filter(row=>oldestDate([row])===target.day)
+      .map(row=>resumeMinute(row.getAttribute('aria-label'))).filter(t=>t!==null);
+    if(!times.length) return null;
+    const older=minute<Math.min(...times), newer=minute>Math.max(...times);
+    // If the target's minute is already loaded, more scrolling cannot prove
+    // that a different row is the saved message.
+    if(!older && !newer || direction!==undefined && direction!==older) return null;
+    direction=older;
+    const area=scrollParent(root);
+    if(!area) return null;
+    const before=rows.map(row=>row.getAttribute('aria-label')).join('\n');
+    const reversed=getComputedStyle(area).flexDirection==='column-reverse';
+    const extent=area.scrollHeight-area.clientHeight;
+    const edge=(older?0:extent)-(reversed?extent:0);
+    if(Math.abs(area.scrollTop-edge)<4) {
+      area.scrollTop=edge+(older?1:-1)*Math.min(300,area.clientHeight/2);
+      await wait(120);
+    }
+    area.scrollTop=edge;
+    show('Checking nearby messages for the exact saved position…');
+    const end=Date.now()+3000;
+    while(Date.now()<end) {
+      await wait(150);checkChat();
+      if(conversation()!==root) return null;
+      const marker=verifyResumeMarker(root,target);
+      if(marker) return {marker,mode:'exact message',key:'exact:'+marker.getAttribute('aria-label')};
+      if(all(root,messageSelector).map(row=>row.getAttribute('aria-label')).join('\n')!==before) break;
+    }
   }
   return null;
 }
@@ -222,7 +288,7 @@ async function selectResumePosition(target,senderName,checkChat,show=()=>{}) {
         show('Searching older results for your exact message… '+(++steps)+' scrolls');
       }
     }
-    if(Date.now()-idleSince>12000)
+    if(Date.now()-idleSince>6000)
       throw Object.assign(Error('Search stopped loading results without a verified match from '+senderName+'.'),{retrySearch:true});
     await wait(250);
   }
@@ -233,20 +299,24 @@ async function openResumeResult(candidate,target,checkChat,show) {
   const partial=!withoutResultAge(candidate.innerText).endsWith(' '+normalizeResumeText(target.phrase));
   show('Checking your matching search result…');
   clickElement(candidate);
-  const deadline=Date.now()+30000;
+  const deadline=Date.now()+12000;
   let stableKey=null, stableSince=0;
   do {
     checkChat();
     const root=conversation();
     const landing=resumeLanding(root,target,before);
-    if(!landing && partial && Date.now()>deadline-22000) return null;
-    if(!landing && root && (partial || target.fullLabel) && Date.now()>deadline-27000) {
+    if(!landing && partial && Date.now()>deadline-6000) {
+      const nearby=await findNearbyResumeMarker(target,checkChat,show);
+      return nearby || deletedCheckpointFallback(conversation(),target);
+    }
+    if(!landing && root && (partial || target.fullLabel) && Date.now()>deadline-9000) {
       // The same reply can occur on different dates. Keep looking when
       // Messenger explicitly highlights a different copy of our own text.
       const suffix=', You: '+normalizeResumeText(target.phrase)+', Highlighted';
       const other=all(root,'[aria-label$=", Highlighted"]').some(el=>
         normalizeResumeText(el.getAttribute('aria-label')).endsWith(suffix));
-      if(other || (partial && all(root,'[aria-label$=", Highlighted"]').length)) return null;
+      if(other || (partial && all(root,'[aria-label$=", Highlighted"]').length))
+        return deletedCheckpointFallback(root,target);
     }
     const key=landing ? landing.mode+' '+landing.key : null;
     if(key!==stableKey) { stableKey=key; stableSince=Date.now(); }
@@ -256,7 +326,7 @@ async function openResumeResult(candidate,target,checkChat,show) {
     }
     await wait(125);
   } while(Date.now()<deadline);
-  return null;
+  return await findNearbyResumeMarker(target,checkChat,show) || deletedCheckpointFallback(conversation(),target);
 }
 
 // Short queries are navigation hints only. Keep the saved label intact.
@@ -277,11 +347,14 @@ function resumeQueries(phrase) {
 async function findResumeMessage(resume) {
   const queries=resumeQueries(resume.target.phrase);
   if(!queries.length) throw Error('The saved message needs at least two searchable words.');
-  const attempts=queries.map(query=>({query,neighbor:null}));
+  // Exact text is most selective. If Messenger omits that row, search a
+  // nearby message before trying broad single-word matches in a long chat.
+  const attempts=[{query:queries[0],neighbor:null}];
   for(const neighbor of new Set(resume.target.neighbors || [])) {
     const choices=resumeQueries(neighbor);
     if(choices.length) attempts.push({neighbor,query:choices[1] || choices[0]});
   }
+  attempts.push(...queries.slice(1).map(query=>({query,neighbor:null})));
   let reason;
   for(const [index,{query,neighbor}] of attempts.entries()) {
     if(stopped || location.href!==resume.url) throw Error('Stopped or conversation changed.');
