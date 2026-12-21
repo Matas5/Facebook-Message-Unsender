@@ -105,6 +105,7 @@ byId('QuickDate').onclick=()=>send('QUICK_DATE');
 byId('Jump').onclick=()=>send('JUMP_DATE');
 byId('Count').onclick = () => send('COUNT');
 byId('Preview').onclick = () => send('PREVIEW');
+byId('One').onclick = () => send('ONE');
 byId('RemoveMessages').onclick = () => send('REMOVE');
 byId('Stop').onclick = () => send('STOP');
 tab.then(({url})=>{
@@ -129,6 +130,7 @@ async function refreshRuns() {
     if(isChat(current.url) && byId('Stop')) {
       const state=await chrome.tabs.sendMessage(current.id,{action:'RUN_STATUS'}).catch(()=>null);
       byId('Stop').hidden=!state?.running;
+      byId('SingleMessage').hidden=!!state?.running;
       byId('RemoveMessages').hidden=!!state?.running;
     }
     const remaining=new Set(cards.keys());

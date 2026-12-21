@@ -42,8 +42,8 @@ const history={local:{get:async()=>({}),set:async()=>{}},read:()=>({tracked:veri
   send:async m=>{assert.equal(m.deleted,++verified);return {ok:true,data:{chats:{42:{count:verified}}}}}};
 ctx.chrome.storage={local:history.local};
 ctx.chrome.runtime.sendMessage=async m=>{if(m.action==="STM_HARD_RELOAD")refreshes++;if(m.action==='STM_VERIFIED')return history.send(m);if(m.resume)saved=m.resume;return {ok:true}};
-const dir='./';
-vm.runInNewContext(fs.readFileSync(dir+'progress.js','utf8')+'\n'+fs.readFileSync(dir+'phrase.js','utf8')+'\n'+fs.readFileSync(dir+'resume-search.js','utf8')+'\n'+fs.readFileSync(dir+'main.js','utf8'),ctx);
+const scripts=require('../manifest.json').content_scripts[0].js;
+vm.runInNewContext(scripts.map(file=>fs.readFileSync(file,'utf8')).join('\n'),ctx);
 (async()=>{
  assert.ok(ctx.matchesOwnSearchResult('Example Sender\nhello\n3 years ago','Example Sender','hello'));
  assert.ok(!ctx.matchesOwnSearchResult('Other\nhello\n3 years ago','Example Sender','hello'));
@@ -93,4 +93,18 @@ vm.runInNewContext(fs.readFileSync(dir+'progress.js','utf8')+'\n'+fs.readFileSyn
  assert.ok(!submitted.includes(7001));
  assert.ok(!submitted.includes(9997));
  console.log('Automatic overlap handoff handles a later incoming boundary');
+ // The later row is a navigation aid. A newer outgoing row is outside the
+ // checkpoint even if the original message is missing after the refresh.
+ verified=0;submitted=[];saved=null;
+ const later=makeRow(8003,'4:18'),earlier=makeRow(8001,'4:12');
+ earlier.getAttribute=()=> 'Message sent October 26, 2026 at 4:12 PM by You: earlier message';
+ rows=[earlier,makeRow(8002,'4:13'),later];
+ const target={fullLabel:'Message sent October 26, 2026, 4:13 PM by You: saved message'};
+ await ctx.run(false,1,false,false,true,false,false,true,{senderName:'Example Sender',target},later,false,null,false,true);
+ assert.deepEqual(submitted,[8002,8001]);
+ const today=ctx.messageMinute('Message sent Today at 12:01 AM by You: new');
+ const yesterday=ctx.messageMinute('Message sent Yesterday at 11:59 PM by You: older');
+ assert.equal(today-yesterday,120000);
+ assert.equal(ctx.messageMinute('Message sent Today at 26:59 by You: invalid'),null);
+ console.log('Resume handles relative times and excludes newer outgoing rows');
 })();

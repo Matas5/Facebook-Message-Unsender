@@ -426,11 +426,23 @@ async function findResumeByPhrase(resume,neighbor,query,first) {
   }
   await waitFor(()=>conversation()?.getAttribute('aria-label')===resume.title,
     'Could not verify the original conversation after refresh.');
+  // A reload can already have restored the saved row. Check it before
+  // opening search or accepting a less precise time boundary. Reacquire
+  // after the initial render in case Messenger replaces the message list.
+  async function loadedCheckpoint() {
+    if(!resume.target.fullLabel || !resumeLanding(conversation(),resume.target)) return null;
+    await wait(450);
+    checkChat();
+    const root=conversation();
+    return root?.getAttribute('aria-label')===resume.title ? resumeLanding(root,resume.target) : null;
+  }
+  const loaded=await loadedCheckpoint();
+  if(loaded) return loaded;
   if(first && resume.target.day) {
     const landed=await locateAfterDateJump(resume,checkChat);
     checkChat();
     if(landed) return landed;
-    const boundary=deletedCheckpointFallback(conversation(),resume.target) || bracketedCheckpointFallback(conversation(),resume.target);
+    const boundary=await loadedCheckpoint() || deletedCheckpointFallback(conversation(),resume.target) || bracketedCheckpointFallback(conversation(),resume.target);
     if(boundary) return boundary;
     report('Checking the saved message by phrase…');
     await waitFor(()=>conversation()?.getAttribute('aria-label')===resume.title,

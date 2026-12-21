@@ -32,3 +32,4 @@
 !/tests/day-boundary.cjs
 
 !/tests/remaining.cjs
+!/tests/unsend.cjs

@@ -18,9 +18,12 @@ To update, replace the files in the same folder, click **Reload** on the extensi
 1. Open a conversation in [Facebook Messages](https://www.facebook.com/messages/) or [Messenger](https://www.messenger.com/).
 2. Open the extension and enter your name as it appears in conversation search results. Add any previous names or nicknames on separate lines.
 3. Use **Preview menu** or **Count in chat** to check the conversation without unsending messages.
-4. Choose **Unsend my messages for everyone**, review the confirmation, and start. Use **Stop** or press **Esc** in the Messenger tab to stop; a request already submitted may finish.
+4. To remove just one message, choose **Run settings → Unsend one message…**. Check the latest loaded outgoing message shown in the confirmation. Cancel if it isn't the one you want. Confirming permanently unsends it for everyone. This mode stays in the foreground and submits at most once.
+5. To start a batch, choose **Unsend my messages for everyone** and review the confirmation. Use **Stop** or press **Esc** in the Messenger tab to stop. A request already submitted may finish.
 
-The extension periodically reloads and resumes from a saved position. **Resume and history** contains tools to find the saved position or navigate by date. A date jump is a navigation aid, not a strict cutoff.
+By default, the extension periodically reloads and resumes from a saved position. When Messenger omits the saved message but shows its time boundary, automatic resume includes outgoing messages in the saved minute and older history. **Resume and history** contains tools to find the saved position or navigate by date. A manual date jump can include nearby newer messages.
+
+If a run pauses in the background, select the Messenger tab and read the progress panel. When Messenger redraws menus or takes time to confirm a removal, the extension waits and retries within limits. It skips dialogs that offer only removal for you. If the panel reports an unverified removal or an unexpected dialog, check the chat before restarting. **Resume and history** shows the last deletion run's status.
 
 ## Observed speed
 
@@ -42,6 +45,6 @@ The extension needs access to Messenger pages to read visible messages and opera
 
 ## Development and credits
 
-Run the scripts in `tests/` with Node.js. They use synthetic data and mocked browser APIs.
+Run `node --test "tests/*.cjs"` from the repository folder with Node.js. The tests use synthetic data and mocked browser APIs. The unsend scenarios use a temporary, isolated headless Chrome profile and a local test page. Set `CHROME_BIN` to a Chromium executable if it isn't detected automatically. The browser scenarios are skipped when no executable is available.
 
 A modified fork of [theahura/shoot-the-messenger](https://github.com/theahura/shoot-the-messenger), with UI fixes informed by [issue 144](https://github.com/theahura/shoot-the-messenger/issues/144) and [harrystuart/facepurge](https://github.com/harrystuart/facepurge). Licensed under [GPL-3.0](LICENSE).

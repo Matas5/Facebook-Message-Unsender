@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Shoot the Messenger",
   "description": "Preview, count and unsend your own Messenger messages. Track daily progress and estimate remaining time across chats.",
-  "version": "8.6.7",
+  "version": "8.6.9",
   "content_scripts": [
     {
       "matches": [

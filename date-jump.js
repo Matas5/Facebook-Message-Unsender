@@ -216,8 +216,9 @@ async function fastDateJump(day,check,automatic=false,minute=null,target=null) {
 // A date search only positions the viewport. The full outgoing label
 // (including timestamp) remains mandatory for automatic continuation.
 function resumeMinute(label) {
-  const match=normalizeResumeText(label).split(': ')[0].match(/(\d{1,2}):(\d{2})\s*(am|pm)?\s+by /i);
+  const match=normalizeResumeText(label).split(': ')[0].match(/\b(\d{1,2}):(\d{2})\s*(am|pm)?\s+by /i);
   if(!match) return null;
+  if(Number(match[2])>59 || (match[3] ? Number(match[1])<1 || Number(match[1])>12 : Number(match[1])>23)) return null;
   const h=match[3]?Number(match[1])%12+(/^pm$/i.test(match[3])?12:0):Number(match[1]);
   return h*60+Number(match[2]);
 }

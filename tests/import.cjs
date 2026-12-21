@@ -33,6 +33,10 @@ const names=new Set(['example user']);
   assert.equal((await adjust({total:-1})).ok,false);
   assert((await adjust({total:500000})).ok);
   for(let deleted=1;deleted<=5;deleted++) assert((await send({action:'STM_VERIFIED',chatId:'42',started:1000,elapsed:deleted*2000,deleted})).ok);
+  // A lost worker reply can cause the content script to resend a committed update.
+  assert((await send({action:'STM_VERIFIED',chatId:'42',started:1000,elapsed:10000,deleted:5})).ok);
+  assert.equal(state.stmProgress1.clock.count,5);
+  assert.equal(Object.values(context.combinedDays(state)).reduce((n,row)=>n+row['42'],0),5);
   assert.equal(context.progressEstimate(state.stmProgress1).rate,1800);
   assert.equal(context.progressEstimate(state.stmProgress1).left,499995);
   library.items[0].count=library.total=7;

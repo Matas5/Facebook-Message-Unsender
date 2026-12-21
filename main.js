@@ -24,13 +24,14 @@ function hoverElement(el) {
   el.dispatchEvent(new MouseEvent('mousemove', init));
 }
 
-function clickElement(el) {
+function clickElement(el, beforeClick) {
   const init = eventInit(el);
   hoverElement(el);
   el.dispatchEvent(new PointerEvent('pointerdown', init));
   el.dispatchEvent(new MouseEvent('mousedown', init));
   el.dispatchEvent(new PointerEvent('pointerup', init));
   el.dispatchEvent(new MouseEvent('mouseup', init));
+  beforeClick?.();
   el.click();
 }
 
@@ -65,31 +66,70 @@ const visible = (root, selector) => all(root, selector).filter(isProbablyVisible
 const label = el => (el.getAttribute('aria-label') || el.innerText || '').trim().replace(/\s+/g,' ');
 const buttons = 'button,[role="button"],[role="menuitem"]';
 const conversation = () => document.querySelector('[aria-label^="Messages in conversation"],[aria-label^="Messages in chat"]') || document.querySelector('[role="main"]');
-const messageSelector = '[aria-label*="Message sent "], [aria-label^="Message from "]';
-const removedText = /^(?:Deleted message|Unsent message|Removed message)$|^(?:You )?(?:unsent|deleted|removed) (?:a|this) message[.]?$/i;
+// Action buttons can repeat the entire message in their accessible name.
+// Counting those as rows hides the actual More button and doubles the count.
+const messageSelector = '[aria-label^="Message sent "],[aria-label^="Enter, Message sent "],[aria-label^="Message from "]';
+const removedText = /^(?:(?:Deleted|Unsent|Removed) message|(?:You )?(?:unsent|deleted|removed) (?:a|this) message)\.?$/i;
 function mine(el) {
-  const name = el.getAttribute('aria-label') || '';
+  const name = normalizeResumeText(el.getAttribute('aria-label'));
   const [header,...body] = name.split(': ');
-  return / by You$|^Message from You$/i.test(header) && !removedText.test(body.join(': '));
+  return /^(?:(?:Enter, )?Message sent .+ by You|Message from You)$/i.test(header) && !removedText.test(body.join(': '));
 }
 
 // A closed dialog alone is not evidence that the message disappeared.
 // Keep a snapshot only until the current request settles.
-function removalCheck(root, marker, name) {
-  const before = all(root,messageSelector);
-  const index = before.indexOf(marker);
-  const neighbors = [before[index-1],before[index+1]].filter(Boolean)
-    .map(el=>el.getAttribute('aria-label'));
-  const copies = before.filter(el=>el.getAttribute('aria-label')===name).length;
-  return () => {
-    const after = all(root,messageSelector).map(el=>el.getAttribute('aria-label'));
-    if (after.filter(value=>value===name).length>=copies) return false;
-    const current = marker.getAttribute('aria-label') || '';
-    if (root.contains(marker) && removedText.test(current.split(': ').slice(1).join(': '))) return true;
-    return neighbors.some(value=>value!==name && after.includes(value));
+function removalCheck(root,marker,name,index) {
+  const read=el=>el?.getAttribute('aria-label');
+  const count=()=>{
+    if(!index) return all(root,messageSelector).filter(el=>read(el)===name).length;
+    index.flush();
+    return index.copies.get(name)||0;
+  };
+  const before=count();
+  function adjacent(el,direction) {
+    if(!index) {
+      const rows=all(root,messageSelector);
+      return rows[rows.indexOf(el)+direction] || null;
+    }
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT,{
+      acceptNode:el=>el.matches(messageSelector)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP
+    });
+    walker.currentNode=el;
+    return (direction<0 ? walker.previousNode() : walker.nextNode()) || null;
+  }
+  const prev=adjacent(marker,-1), next=adjacent(marker,1);
+  const left=read(prev), right=read(next);
+  const unchanged=(el,value)=>el && root.contains(el) && read(el)===value;
+  const header=text=>normalizeResumeText(text).replace(/^Enter, /i,'').split(': ')[0];
+  const original=header(name);
+  const placeholder=value=>removedText.test(normalizeResumeText(value).split(': ').slice(1).join(': '));
+  return ()=>{
+    if(count()>=before) return false;
+    // A changed label could be an edit, even with both neighbors still there.
+    const sameLeft=unchanged(prev,left), sameRight=unchanged(next,right);
+    if(root.contains(marker)) {
+      const current=read(marker);
+      return placeholder(current) && (header(current)===original ||
+        ((sameLeft || sameRight) && / by You$/i.test(header(current))));
+    }
+    // A row that was edited and replaced also disappears from the index.
+    // Require the gap to have closed or contain a removal placeholder.
+    if(sameLeft && adjacent(prev,1)===next && (!next || sameRight)) return true;
+    if(sameRight && !prev && !adjacent(next,-1)) return true;
+    // When the entire list remounts, require the matching outgoing placeholder
+    // in the original context. A different viewport isn't proof of removal.
+    const rows=all(root,messageSelector);
+    return rows.some((el,i)=>header(read(el))===original && placeholder(read(el)) &&
+      read(rows[i-1])===left && read(rows[i+1])===right);
   };
 }
 const markers = root => all(root,messageSelector).filter(mine);
+// A menuitem can wrap a button with the same caption. Two independent
+// controls are ambiguous, but a single nested control is safe to use.
+function uniqueControl(controls) {
+  const inner=controls.filter(el=>!controls.some(other=>other!==el && el.contains(other)));
+  return inner.length===1 ? inner[0] : null;
+}
 const enabled = el => !el.matches(':disabled,[aria-disabled="true"]');
 const unsend = /^(unsend|delete|remove)( message)?( for everyone)?$/i;
 const radioSelector = '[role="radio"],input[type="radio"]';
@@ -109,11 +149,11 @@ function optionText(el) {
 function everyone(el) {
   const text = optionText(el).replace(/\s+/g,' ');
   return /^(unsend|delete|remove)( message)? for everyone\b/i.test(text) &&
-    !/(unsend|delete|remove)( message)? for you\b/i.test(text);
+    !localRemoval.test(text);
 }
 // Only skip dialogs that explicitly offer local removal, never an unknown dialog.
-const localRemoval = /\b(?:unsend|delete|remove)(?: message)? for you\b/i;
-const localWarning = /\b(?:other (?:chat )?(?:members|people|participants)|(?:chat )?participants)\b[^.\n]*\b(?:still be able to see|still see|continue to see)\b/i;
+const localRemoval = /\b(?:unsend|delete|remove)(?: message)? for (?:you|me)\b/i;
+const localWarning = /\b(?:everyone else|others|other (?:chat )?(?:members|people|participants)|(?:chat )?participants)\b[^.\n]*\b(?:still be able to see|still see|continue to see)\b/i;
 function localOnlyDialog(dialog) {
   const options = all(dialog,radioSelector);
   if(options.length) return options.every(el=>localRemoval.test(optionText(el)) && !everyone(el));
@@ -136,12 +176,12 @@ function confirmButton(dialog) {
   } else {
     const text = ((dialog.getAttribute('aria-label')||'')+' '+(dialog.innerText||'')).replace(/\s+/g,' ');
     if(localRemoval.test(text) || localWarning.test(text)) return null;
-    const explicit = controls.find(el=>/^(unsend|remove|delete)( message)? for everyone$/i.test(label(el)));
-    if(explicit) return explicit;
+    const explicit = controls.filter(el=>/^(unsend|remove|delete)( message)? for everyone$/i.test(label(el)));
+    if(explicit.length) return uniqueControl(explicit);
     if(!/everyone|all (chat )?participants|other (chat )?(members|people).*see/i.test(text)) return null;
-    if(/only (for )?you|for you only|just for you|(?:remove|delete|unsend) for you\b/i.test(text)) return null;
+    if(/only (for )?(you|me)\b|for (you|me) only|just for (you|me)\b/i.test(text)) return null;
   }
-  return controls.find(el=>unsend.test(label(el)));
+  return uniqueControl(controls.filter(el=>unsend.test(label(el))));
 }
 function scrollParent(root) {
   for(let el=root.querySelector(messageSelector) || root;el && el!==document.body;el=el.parentElement)
@@ -151,11 +191,32 @@ function scrollParent(root) {
 function escapeMenu() {
   document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,bubbles:true}));
 }
-const wait = ms => document.hidden && backgroundRun && ms<=1000
-  ? chrome.runtime.sendMessage({action:'STM_WAIT',ms}).then(ok=>{
-      if(!ok) throw Error('Background timer disconnected.');
-    })
-  : new Promise(resolve=>setTimeout(resolve,ms));
+async function wait(ms) {
+  if(document.hidden && backgroundRun && ms<=1000) {
+    try {
+      if(await chrome.runtime.sendMessage({action:'STM_WAIT',ms})) return;
+    } catch(error) {
+      if(!chrome.runtime.id) throw error;
+    }
+    // The service worker can restart between requests. A local timer may
+    // run slowly in a background tab, but doesn't abort the current step.
+  }
+  await new Promise(resolve=>setTimeout(resolve,ms));
+}
+async function saveVerified(update) {
+  // The worker deduplicates cumulative counts for the same tab and run.
+  // If the reply was lost, retry the same record, never the Messenger click.
+  for(let attempt=0;attempt<3;attempt++) {
+    try {
+      const result=await chrome.runtime.sendMessage(update);
+      if(result) return result;
+    } catch(error) {
+      if(!chrome.runtime.id || attempt===2) return {ok:false,error:error.message};
+    }
+    if(attempt<2) await wait(200*(attempt+1));
+  }
+  return {ok:false,error:'No response from the extension.'};
+}
 let running = false, stopped = false, statusText = '';
 let mediaBlocked=false;
 let backgroundRun=false, runTitle='', runNumber=0;
@@ -346,24 +407,6 @@ function watchSent(root) {
     close(){observer.disconnect();active.clear();copies.clear();}
   };
 }
-function indexedRemoval(root,marker,name,index) {
-  if(!index) return removalCheck(root,marker,name);
-  index.flush();
-  const before=index.copies.get(name)||0;
-  const walker=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT,{
-    acceptNode:el=>el.matches(messageSelector)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP
-  });
-  walker.currentNode=marker;
-  const prev=walker.previousNode();
-  walker.currentNode=marker;
-  const neighbors=[prev,walker.nextNode()].filter(Boolean).map(el=>[el,el.getAttribute('aria-label')]);
-  return ()=>{
-    index.flush();
-    if((index.copies.get(name)||0)>=before) return false;
-    if(root.contains(marker) && removedText.test((marker.getAttribute('aria-label')||'').split(': ').slice(1).join(': '))) return true;
-    return neighbors.some(([el,label])=>label!==name && root.contains(el) && el.getAttribute('aria-label')===label);
-  };
-}
 // Pace the start of attempts. Time spent in Messenger, loading history,
 // verification and cooldowns already counts toward the minimum gap.
 function adaptivePace(saved={},enabled=true) {
@@ -413,12 +456,25 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
     return null;
   }
   let menuNote='';
+  const dialogs = () => visible(document,'[role="dialog"],[role="alertdialog"]');
+  const overlays = () => visible(document,'[role="menu"],[role="dialog"],[role="alertdialog"]');
+  function currentMenu() {
+    const menus=visible(document,'[role="menu"]');
+    if(menus.length>1 || dialogs().length) throw Error('Unexpected menu or dialog. Check the conversation before continuing.');
+    return menus[0];
+  }
+  function findAction() {
+    const live=currentMenu();
+    if(!live) return null;
+    return uniqueControl(visible(live,buttons).filter(el=>enabled(el) && unsend.test(label(el))));
+  }
+  class RowMoved extends Error {}
   async function menuFor(marker) {
     const expected=marker.getAttribute('aria-label');
     const guard=()=>{
       check();
       if(!root.contains(marker) || !mine(marker) || marker.getAttribute('aria-label')!==expected)
-        throw Error('Message moved. Check your saved position.');
+        throw new RowMoved('Message moved. Check your saved position.');
     };
     guard();
     marker.scrollIntoView({block:'center',behavior:'instant'});
@@ -438,12 +494,12 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
         !el.closest?.('[aria-label="Go to replied message"],[role="heading"]'));
       const menus=controls.filter(el=>el.matches('[aria-haspopup="menu"]') &&
         /^(?:More|Options)\b/i.test(el.getAttribute('aria-label')||label(el)));
-      if(menus.length) return menus.length===1 ? menus[0] : null;
+      if(menus.length) return uniqueControl(menus);
       const named=controls.filter(el=>/^(?:More|More actions|More options|Options)(?: for (?:this )?message)?$/i.test(label(el)) &&
         (el.getAttribute('aria-label') || !el.matches('[role="button"]') || el.tagName==='BUTTON'));
-      return named.length===1 ? named[0] : null;
+      return uniqueControl(named);
     };
-    if(visible(document,'[role="menu"],[role="dialog"]').length) throw Error('Close open menus or dialogs first.');
+    if(overlays().length) throw Error('Close open menus or dialogs first.');
     let pass=0;
     const more=await poll(()=>{
       guard();
@@ -476,8 +532,9 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
     guard();
     if(row!==marker && (!row.contains(more) || !row.contains(marker) || leadingRows(row,2).length!==1))
       throw Error('Message controls changed before opening the menu.');
-    clickElement(more);
-    const menu=await poll(()=>visible(document,'[role="menu"]')[0]);
+    if(overlays().length) throw Error('A menu or dialog appeared before opening the message.');
+    clickElement(more,guard);
+    const menu=await poll(currentMenu);
     if(!menu) menuNote='More button found, but Messenger did not open its menu.';
     else menuNote='';
     return menu;
@@ -488,9 +545,9 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
     if (!list.length) return 'No sent messages detected here. Scroll to one of yours and try again.';
     const menu = await menuFor(list.at(-1));
     if (!menu) return menuNote+' No changes.';
-    const actions = visible(menu,buttons).map(label).filter(s=>unsend.test(s));
-    escapeMenu();
-    return list.length+' sent messages loaded. Menu: '+(actions.join(', ')||'no removal option')+'. No changes.';
+    const action=await poll(findAction,1500);
+    if(currentMenu()) escapeMenu();
+    return list.length+' sent messages loaded. Menu: '+(action ? label(action) : 'no unique removal option')+'. No changes.';
   }
 
   async function pause(ms) {
@@ -519,7 +576,7 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
       ? new MutationObserver(()=>wake?.()) : null;
     observer?.observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-label']});
     async function nextChange() {
-      if(!observer) return pause(fast ? 50 : 200);
+      if(!observer || document.hidden) return pause(fast ? 50 : 200);
       await new Promise(resolve=>{
         const timer=setTimeout(done,200);
         function done() {
@@ -743,8 +800,10 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
     }
     return 'Scroll test: '+initial+' sent messages initially, '+peak+' at peak. '+loads+' older batches loaded. No deletions.'+loadTime();
   }
-  const index = watchSent(root);
   const seen = new WeakMap();
+  // Cancelling a local-only dialog can cause Messenger to replace the row.
+  // Remember these labels while mounted so a replacement isn't retried forever.
+  const localSkips=new Set();
   let deleted=recycle?.deleted||0, submitted=recycle?.submitted||0, skipped=recycle?.skipped||0;
   let segmentDeleted=0, refreshAt=refreshInterval, refreshNote="";
   if(resumeMarker) {
@@ -754,6 +813,11 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
         seen.set(marker,marker.getAttribute('aria-label'));
     }
   }
+  // A later search result can bracket a missing checkpoint. It must not
+  // move the upper limit forward to include newer outgoing messages.
+  const ceiling=resumeMarker && messageMinute(recycle?.target?.fullLabel || resumeMarker.getAttribute('aria-label'));
+  if(deletedBoundary && ceiling===null) throw Error('Could not verify the saved time. Check your saved position.');
+  const index = watchSent(root);
   let oldestReached = oldestDate(leadingRows(root,3));
   const started = recycle?.started || sessionStart || Date.now();
   const clock = () => globalThis.performance?.now() ?? Date.now();
@@ -762,18 +826,11 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
   const measured=key=>timings.get(key)||0;
   const submitPhase='Submit and wait for Messenger update';
   let lifetime=null;
-  const responseTimes=[];
   const recent=[Date.now()];
   const pacing=adaptivePace({},!one);
   let retryMs=recycle?.retryMs||0;
   let retryCount=recycle?.retryCount||0;
   const reloadMs=(recycle?.reloadMs||0)+(recycle?.reloadAt ? Math.max(0,Date.now()-recycle.reloadAt) : 0);
-  function firstWait() {
-    // Only shorten the first attempt after observing a series of quick
-    // responses. Stay conservative if even one recent response was slow.
-    if(one || document.hidden || responseTimes.length<8) return 3600;
-    return Math.min(3600,Math.max(1600,Math.max(...responseTimes)*2+400));
-  }
   let activePhase = 'Other work';
   let phaseStarted = profileStart;
   function phase(next) {
@@ -825,10 +882,9 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
   }
   // A search jump can mount rows newer than the checkpoint after the
   // initial snapshot. Recheck their timestamp even if the DOM node is new.
-  const ceiling=resumeMarker && messageMinute(resumeMarker.getAttribute('aria-label'));
   const pending = el => {
     const label=el.getAttribute('aria-label');
-    if(seen.get(el)===label) return false;
+    if(seen.get(el)===label || localSkips.has(label)) return false;
     if(!ceiling) return true;
     const time=messageMinute(label);
     return time!==null && time<=ceiling;
@@ -883,7 +939,7 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
       check();
       const batch = pendingBatch();
       if(one && !batch.length) return 'No sent message detected.';
-      let retries=0;
+      let retries=0, previouslySubmitted=false;
       for(let position=0;position<(one ? Math.min(1,batch.length) : batch.length);position++) {
         const marker=batch[position];
         check();
@@ -945,6 +1001,8 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           refreshNote='\nContinuing without refresh. Save failed: '+(response?.error || 'No response');
         }
         const name = marker.getAttribute('aria-label');
+        const unique=index ? index.copies.get(name)===1 :
+          markers(root).filter(el=>el.getAttribute('aria-label')===name).length===1;
         const deletedDay=oldestDate([{getAttribute:()=>name}]);
         currentMarker = marker;
         const gapLeft=pacing.remaining(clock());
@@ -953,7 +1011,7 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           report(summary());
           await pause(gapLeft);
           phase('Other work');
-          if(!root.contains(marker) || marker.getAttribute('aria-label')!==name)
+          if(root.contains(marker) && marker.getAttribute('aria-label')!==name)
             throw Error('Message changed while pacing. Check the saved position.');
         }
         check();
@@ -965,9 +1023,7 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           await saveCheckpoint(upcoming || marker,upcoming ? 'Next searchable message' : 'Last attempted — may be unsent');
         }
         check();
-        if (!root.contains(marker) || marker.getAttribute('aria-label')!==name)
-          throw Error('Message changed before opening the menu.');
-        async function retry(reason,from=clock(),alreadyWaited=false) {
+        async function retry(reason,{from=clock(),alreadyWaited=false,remounted=false}={}) {
           if(++retries>2) throw Error(reason+' Stopped after two retries at this message.');
           report(summary()+'\n'+reason+' Retrying '+retries+'/2…');
           if(!alreadyWaited) {
@@ -977,30 +1033,48 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           }
           retryMs+=clock()-from;
           retryCount++;
-          if(!root.contains(marker) || marker.getAttribute('aria-label')!==name)
+          if(remounted && unique && !root.contains(marker) && !overlays().length) {
+            // Before opening a menu only. Never transfer an open confirmation
+            // or an unverified submission to a replacement row.
+            const matches=markers(root).filter(el=>el.getAttribute('aria-label')===name);
+            if(matches.length!==1 || !pending(matches[0]))
+              throw Error('Could not uniquely identify the redrawn message. Check the saved position.');
+            batch[position]=matches[0];
+          } else if(!root.contains(marker) || marker.getAttribute('aria-label')!==name)
             throw Error('Message changed while waiting to retry. Check the saved position.');
           position--;
         }
         if(position===0 || gapLeft>0 || retries) report(summary());
         phase('Scroll and open message menu');
-        const menu = await menuFor(marker);
+        let menu;
+        try {
+          if(marker.getAttribute('aria-label')!==name || !root.contains(marker))
+            throw new RowMoved('Message changed before opening the menu.');
+          menu=await menuFor(marker);
+        } catch(error) {
+          if(!(error instanceof RowMoved) || previouslySubmitted || !unique || root.contains(marker) || overlays().length) throw error;
+          await retry('Messenger redrew this message.',{remounted:true});
+          continue;
+        }
         phase('Other work');
-        const action = menu && await poll(()=>visible(menu,buttons).find(el=>enabled(el) && unsend.test(label(el))),750);
+        const action = menu && await poll(findAction,1500);
         if (!action) {
-          if(menu) escapeMenu();
+          if(menu && currentMenu()) escapeMenu();
           await retry(menuNote || 'Unsend action unavailable in this menu.');
           continue;
         }
         check();
-        if(!root.contains(marker) || marker.getAttribute('aria-label')!==name) throw Error('Message changed.');
+        if(!root.contains(marker) || marker.getAttribute('aria-label')!==name || findAction()!==action)
+          throw Error('Message or menu changed.');
         phase('Open and verify confirmation dialog');
         clickElement(action);
         // Messenger may replace its opening dialog or its radio controls.
         // Re-read the live dialog on each check, even in fast mode.
-        const dialogs = () => visible(document,'[role="dialog"],[role="alertdialog"]');
-        let previous, stable=0, stableSince=0, selectedOnce=false, localDialog=null, localSince=0;
+        const triedOptions=new Set();
+        let previous, stable=0, stableSince=0, sawDialog=false, localDialog=null, localSince=0;
         const ready = await poll(()=>{
           const open = dialogs();
+          if(open.length) sawDialog=true;
           const current = open.length===1 ? open[0] : null;
           if (!current?.isConnected) {
             previous=null;
@@ -1019,8 +1093,10 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           localDialog=null;
           const options = all(current,radioSelector);
           const target = options.find(everyone);
-          if(target && !selected(target) && !selectedOnce && target.getAttribute('aria-disabled')!=='true') {
-            selectedOnce=true;
+          if(target && !selected(target) && !triedOptions.has(target) && triedOptions.size<3 && enabled(target)) {
+            triedOptions.add(target);
+            previous=null;
+            stable=0;
             target.click();
             return null;
           }
@@ -1032,6 +1108,10 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
         },6000);
         if(!ready) {
           const open = dialogs();
+          if(!sawDialog && !overlays().length) {
+            await retry('Messenger did not open the confirmation dialog.');
+            continue;
+          }
           if(open.length!==1) throw Error('Expected one confirmation dialog. Found '+open.length+'.');
           const opts = all(open[0],radioSelector);
           const states = opts.map(el=>(selected(el)?'selected ':'')+(everyone(el)?'everyone':optionText(el)?'other':'unlabelled'));
@@ -1050,6 +1130,8 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           if(!closed) throw Error('Local-only dialog did not close. Cancel it manually.');
           check();
           seen.set(marker,name);
+          localSkips.add(name);
+          previouslySubmitted=false;
           retries=0;
           skipped++;
           await saveCheckpoint(marker,'Skipped — removal for you only');
@@ -1063,13 +1145,23 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
         check();
         if (!root.contains(marker) || marker.getAttribute('aria-label')!==name || !dialog.contains(button))
           throw Error('Message changed before confirmation.');
-        const disappeared = indexedRemoval(root,marker,name,index);
+        const disappeared = removalCheck(root,marker,name,index);
         if (one && submitted) throw Error('Single-message limit reached.');
-        if (!dialog.isConnected || confirmButton(dialog)!==button) throw Error('Confirmation changed.');
+        const verifyClick=()=>{
+          check();
+          const open=dialogs();
+          if(!root.contains(marker) || marker.getAttribute('aria-label')!==name ||
+             open.length!==1 || open[0]!==dialog || !dialog.isConnected || confirmButton(dialog)!==button)
+            throw Error('Message or confirmation changed.');
+        };
+        verifyClick();
         const sentAt=clock();
-        submitted++;
         phase(submitPhase);
-        clickElement(button);
+        clickElement(button,()=>{
+          verifyClick();
+          submitted++;
+          previouslySubmitted=true;
+        });
         // Avoid rebuilding the panel and forcing layout during every fast
         // submit. Show the pending state if Messenger takes more than 1s.
         let pendingShown=!fast;
@@ -1079,10 +1171,9 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           await pause(1500);
           phase(submitPhase);
         }
-        const openDialogs = () => visible(document,'[role="dialog"],[role="alertdialog"]');
         let settled=0, firstSeen=0;
         const confirmRemoval = ()=> {
-          const open = openDialogs();
+          const open = dialogs();
           // Portals may be remounted during redraw. Never click a
           // replacement dialog. Require every dialog to close first.
           if(open.length || !disappeared()) {
@@ -1092,34 +1183,28 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           // Check again after Messenger has had time to redraw. A brief
           // disappearance during a row replacement is not a confirmed removal.
           if(!settled) firstSeen=Date.now();
-          return !fast || ++settled>=3 || Date.now()-firstSeen>=50;
+          return ++settled>=3 || Date.now()-firstSeen>=50;
         };
-        const timeout=fast ? (retries ? 3600 : firstWait()) : 2000;
-        const budgetStart=clock();
+        // A run of fast replies does not mean the next one will be fast.
+        // Return promptly on success, but allow a slow update before retrying.
         let verified=await poll(()=>{
-          // The deadline applies only when the exact original row remains
-          // and the dialog has already closed. Allow slow dialogs and
-          // partially settled removals their full verification window.
           if(confirmRemoval()) return true;
           if(!pendingShown && clock()-sentAt>=1000) {
             pendingShown=true;
             report(summary()+'\nVerifying removal…');
           }
-          if(timeout<3600 && fast && clock()-budgetStart>=timeout &&
-              !settled && !openDialogs().length && root.contains(marker) &&
-              marker.getAttribute('aria-label')===name) return 'recheck';
           return false;
-        },fast ? 3600 : 2000);
-        if(!verified && openDialogs().length) {
+        },fast ? 6000 : 4500);
+        if(!verified && dialogs().length) {
           report(summary()+'\nWaiting for Messenger to close the dialog…');
           verified=await poll(confirmRemoval,5000);
-          if(!verified && openDialogs().length && backgroundRun && document.hidden) {
+          if(!verified && dialogs().length && backgroundRun && document.hidden) {
             await waitForTab('Messenger paused the confirmation');
             verified=await poll(confirmRemoval,3000);
           }
         }
         let waited=false;
-        if(!one && retries<2 && (!verified || verified==='recheck') && !openDialogs().length) {
+        if(!one && retries<2 && !verified && !dialogs().length) {
           // Continue checking throughout the backoff. A late success counts
           // once, and never opens a second menu for the removed message.
           waited=true;
@@ -1127,9 +1212,8 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           if(!verified && (confirmRemoval() || settled))
             verified=await poll(confirmRemoval,200);
         }
-        if(verified==='recheck') verified=false;
         check();
-        if(openDialogs().length) throw Error('Review the Messenger dialog before continuing.');
+        if(dialogs().length) throw Error('Review the Messenger dialog before continuing.');
         // Attribute failed submissions separately. Retry waits also include
         // missing menus, so the retry counter is not another additive phase.
         if(!verified && fast) activePhase='Unconfirmed submission waits';
@@ -1138,21 +1222,20 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           if(!root.contains(marker) || marker.getAttribute('aria-label')!==name)
             throw Error('Removal unverified and message moved. Check the saved position.');
           pacing.retry();
-          await retry('Messenger did not confirm removal.',sentAt,waited);
+          await retry('Messenger did not confirm removal.',{from:sentAt,alreadyWaited:waited});
           continue;
         }
         if(verified) pacing.success(retries>0);
+        previouslySubmitted=false;
         retries=0;
         if (verified) {
           deleted++;
           segmentDeleted++;
           recent.push(Date.now());
           if(recent.length>26) recent.shift();
-          responseTimes.push(clock()-sentAt);
-          if(responseTimes.length>20) responseTimes.shift();
           if(chatId && chrome.storage?.local) {
             const now=Date.now();
-            const result=await chrome.runtime.sendMessage({action:'STM_VERIFIED',owner:ownerToken,chatId,started,elapsed:Math.max(0,Math.floor(now-started)),deleted,deletedDay});
+            const result=await saveVerified({action:'STM_VERIFIED',owner:ownerToken,chatId,started,elapsed:Math.max(0,Math.floor(now-started)),deleted,deletedDay});
             if(!result?.ok) throw Error('Removal verified but progress was not saved. '+(result?.error||''));
             lifetime=progressEstimate(result.data);
           }
@@ -1160,7 +1243,8 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           if(saved) saved.total = Math.max(0,saved.total-1);
         }
         currentMarker = null;
-        if(one) return summary();
+        if(one) return summary()+(verified ? '\nOne removal verified. Stopped.' :
+          '\nCould not verify removal. Check the message before trying again.');
         if(stopAtLimit && segmentDeleted>=manualStopLimit) {
           const next=nextText(pendingBatch());
           await saveCheckpoint(next,'Next message after batch limit');
@@ -1182,6 +1266,11 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
         phase('Other work');
       }
       if(fetched) {
+        if(localSkips.size) {
+          index?.flush();
+          const mounted=index?.copies || new Set(markers(root).map(el=>el.getAttribute('aria-label')));
+          for(const name of localSkips) if(!mounted.has(name)) localSkips.delete(name);
+        }
         loads++;
         oldestReached = oldestDate(leadingRows(root,3),oldestReached);
       }
@@ -1213,15 +1302,19 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
 }
 // Keep the furthest point reached when Messenger remounts newer rows.
 function messageMinute(label) {
-  const stamp=Date.parse(normalizeResumeText(label).split(': ')[0].replace(/^(?:Enter,\s*)?Message sent\s+/i,'').replace(/ by .+$/i,''));
-  return Number.isFinite(stamp) && stamp>=Date.UTC(2004,0) ? stamp : null;
+  // Messenger mixes relative dates and English "at" timestamps, neither
+  // of which Date.parse reliably understands. Compare displayed minutes.
+  const minute=resumeMinute(label);
+  if(minute===null) return null;
+  const day=oldestDate([{getAttribute:()=>label}]);
+  return validDeletedDay(day) ? Date.parse(day)+minute*60000 : null;
 }
 function resumeShouldMarkSeen(boundary,marker,deletedBoundary) {
   return !deletedBoundary && !!(boundary.compareDocumentPosition(marker)&Node.DOCUMENT_POSITION_FOLLOWING);
 }
 function checkpointAdvances(previous,next) {
   if(!previous?.time) return true;
-  const stamp=p=>Date.parse(normalizeResumeText(p.time));
+  const stamp=p=>messageMinute(p.fullLabel || 'Message sent '+p.time+' by You: checkpoint') ?? Date.parse(normalizeResumeText(p.time));
   const a=stamp(previous),b=stamp(next);
   if(!Number.isFinite(a) || a<Date.UTC(2004,0)) return true;
   if(!Number.isFinite(b) || b>a) return false;
@@ -1268,22 +1361,29 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     if(msg.action==='REMOVE' && msg.autoRefresh===true && !senderName)
       return reply({status:'Enter your exact Messenger search-result sender name before enabling automatic resume.'});
     const title = root.getAttribute('aria-label') || document.title;
-    const allowBackground = msg.background===true && !preview;
+    const allowBackground = msg.background===true && !preview && !one;
     const startFromHere = msg.startFromHere===true && (countOnly || msg.action==='REMOVE');
     let warning = allowBackground ? '\nThis run will continue when you switch tabs.' : '';
     if(msg.action==='REMOVE' && msg.autoRefresh===true)
-      warning += '\nThe extension will bypass the cache, reload and resume in this chat after 50 verified deletions, at the next searchable message. Deletion resumes only at your exact saved message. Search uses '+senderName+'.';
+      warning += '\nThe extension reloads this chat after 50 verified deletions at the next searchable message. If the saved message is missing, it may resume from the saved minute. Search uses '+senderName+'.';
     if(msg.action==='REMOVE' && msg.stopAtLimit===true) warning += '\nThis run will stop after 100 verified deletions.';
     if (startFromHere) warning += '\nStarting with the messages currently loaded, then continuing into older history.';
-    if(!countOnly && !preview && !scan && !confirm(one ? title+warning+'\n\nPermanently unsend only your latest detected sent message for everyone? This cannot be undone.' : title+warning+'\n\nAutomatically scroll through older history and permanently unsend your messages for everyone in this conversation? This cannot be undone.')) return reply({status:'Cancelled.'});
+    const oneMarker=one && markers(root).at(-1);
+    if(one && !oneMarker) return reply({status:'No outgoing message loaded. Scroll to one of yours and try again.'});
+    const oneLabel=one && oneMarker.getAttribute('aria-label');
+    if(one) {
+      const sample=oneLabel.length>240 ? oneLabel.slice(0,240)+'…' : oneLabel;
+      if(!confirm(title+'\n\nPermanently unsend only this message for everyone? This cannot be undone.\n\n'+sample))
+        return reply({status:'Cancelled.'});
+    } else if(!countOnly && !preview && !scan && !confirm(title+warning+'\n\nAutomatically scroll through older history and permanently unsend your messages for everyone in this conversation? This cannot be undone.')) return reply({status:'Cancelled.'});
     if(root!==conversation() || msg.url!==location.href) return reply({status:'Chat changed. Try again.'});
     const settings={
       hardLocate:msg.action==='RELOAD_LOCATE',locate,quickDate:msg.action==='QUICK_DATE',jumpDate:jump?msg.jumpDate:null,senderName,preview,delay:Math.min(300,Math.max(1,Number(msg.delay)||5)),scan,one,
       fast:msg.fast===true,countOnly,benchmark,startFromHere,
-      skipMedia:msg.skipMedia===true && !preview,allowBackground,stopAtLimit:msg.action==='REMOVE' && msg.stopAtLimit===true
+      skipMedia:msg.skipMedia===true && !preview && !one,allowBackground,stopAtLimit:msg.action==='REMOVE' && msg.stopAtLimit===true
     };
     if(msg.action==='REMOVE' && msg.autoRefresh===true) settings.recycle={...settings};
-    executeRun(settings,{root,title,url:msg.url});
+    executeRun(settings,{root,title,url:msg.url,oneMarker,oneLabel});
   }
   if(msg.action==='STATUS' && !running && statusText.startsWith('Automatic resume stopped'))
     return reply({status:statusText});
@@ -1372,8 +1472,11 @@ async function executeRun(settings, context, resume=null) {
       marker=current.marker;
       report('Starting deletion loop · '+current.mode+'\nDeleted this session: '+(resume.deleted||0));
     }
+    if(one && (markers(context.root).at(-1)!==context.oneMarker ||
+        context.oneMarker.getAttribute('aria-label')!==context.oneLabel))
+      throw Error('The selected message changed. Review it again before unsending.');
     text=await run(preview,delay,scan,one,fast,countOnly,benchmark,
-      !!resume || startFromHere,settings.recycle ?? resume,marker,settings.stopAtLimit,settings.jumpDate,settings.quickDate,!!(landing?.deletedBoundary || landing?.overlapBoundary));
+      one || !!resume || startFromHere,settings.recycle ?? resume,marker,settings.stopAtLimit,settings.jumpDate,settings.quickDate,!!(landing?.deletedBoundary || landing?.overlapBoundary));
   } catch(error) {
     text=resume ? 'Automatic resume stopped. '+error.message+' Use the saved resume point to continue manually.' : error.message;
   } finally {
