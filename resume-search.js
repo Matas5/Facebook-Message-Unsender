@@ -1,6 +1,10 @@
 const refreshInterval = 50;
 const manualStopLimit = 100;
 const normalizeResumeText = text => (text || '').replace(/\s+/g,' ').trim();
+// Messenger briefly mounts an unnamed conversation while restoring the page.
+// It is not evidence that the chat changed; the exact title is still required
+// before searching or handing off to the deletion loop.
+const pendingConversationTitle = title => /^Messages in (?:conversation with|chat(?: with)?)\s*$/i.test(title || '');
 const resumeRequest = (action, data={}) => chrome.runtime.sendMessage({action,...data});
 
 function resumeTarget(marker) {
@@ -411,7 +415,7 @@ async function findResumeByPhrase(resume,neighbor,query,first) {
   const checkChat = () => {
     if (stopped) throw Error('Stopped by you.');
     const currentTitle=conversation()?.getAttribute('aria-label');
-    if(currentTitle && currentTitle!==resume.title) throw Error('Conversation changed during search.');
+    if(currentTitle && currentTitle!==resume.title && !pendingConversationTitle(currentTitle)) throw Error('Conversation changed during search.');
     if (location.href!==resume.url) throw Error('The original conversation changed.');
   };
   async function waitFor(find, error, timeout=15000) {
