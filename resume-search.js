@@ -428,7 +428,26 @@ async function findResumeByPhrase(resume,neighbor,query,first) {
     } while(Date.now()<end);
     throw Error(error);
   }
-  await waitFor(()=>conversation()?.getAttribute('aria-label')===resume.title,
+  async function waitForConversation(error) {
+    let elapsed=0, nextNotice=15000;
+    while(elapsed<90000) {
+      checkChat();
+      if(conversation()?.getAttribute('aria-label')===resume.title) return;
+      if(elapsed>=nextNotice) {
+        report('Waiting for the original conversation to finish loading…');
+        nextNotice+=15000;
+      }
+      const before=Date.now();
+      await wait(125);
+      // Sleep or a suspended tab can make a short timer take hours. Give
+      // Messenger time to render after waking, but keep the wait bounded.
+      elapsed+=Math.min(5000,Math.max(125,Date.now()-before));
+    }
+    checkChat();
+    if(conversation()?.getAttribute('aria-label')===resume.title) return;
+    throw Error(error);
+  }
+  await waitForConversation(
     'Could not verify the original conversation after refresh.');
   if(first && resume.target.day) {
     const landed=await locateAfterDateJump(resume,checkChat);
@@ -437,7 +456,7 @@ async function findResumeByPhrase(resume,neighbor,query,first) {
     const boundary=deletedCheckpointFallback(conversation(),resume.target) || bracketedCheckpointFallback(conversation(),resume.target);
     if(boundary) return boundary;
     report('Checking the saved message by phrase…');
-    await waitFor(()=>conversation()?.getAttribute('aria-label')===resume.title,
+    await waitForConversation(
       'Could not verify the conversation after date lookup.');
   }
   const findInput=resumeSearchInput;
