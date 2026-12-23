@@ -745,12 +745,18 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
   }
   const index = watchSent(root);
   const seen = new WeakMap();
+  // Keep the original run's newest loaded minute across automatic reloads.
+  // The checkpoint is a search target, not proof that every newer row was
+  // processed: Messenger can mount additional rows after a search jump.
+  const initialTimes=markers(root).map(el=>messageMinute(el.getAttribute('aria-label'))).filter(t=>t!==null);
+  const scopeCeiling=Number.isFinite(recycle?.scopeCeiling) ? recycle.scopeCeiling :
+    (!resumeMarker && initialTimes.length ? Math.max(...initialTimes) : null);
   let deleted=recycle?.deleted||0, submitted=recycle?.submitted||0, skipped=recycle?.skipped||0;
   let segmentDeleted=0, refreshAt=refreshInterval, refreshNote="";
   if(resumeMarker) {
     if(!root.contains(resumeMarker) || (!deletedBoundary && !mine(resumeMarker))) throw Error('Saved message is no longer available.');
     for(const marker of markers(root)) {
-      if(resumeShouldMarkSeen(resumeMarker,marker,deletedBoundary))
+      if(scopeCeiling===null && resumeShouldMarkSeen(resumeMarker,marker,deletedBoundary))
         seen.set(marker,marker.getAttribute('aria-label'));
     }
   }
@@ -825,7 +831,7 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
   }
   // A search jump can mount rows newer than the checkpoint after the
   // initial snapshot. Recheck their timestamp even if the DOM node is new.
-  const ceiling=resumeMarker && messageMinute(resumeMarker.getAttribute('aria-label'));
+  const ceiling=resumeMarker && (scopeCeiling ?? messageMinute(resumeMarker.getAttribute('aria-label')));
   const pending = el => {
     const label=el.getAttribute('aria-label');
     if(seen.get(el)===label) return false;
@@ -857,6 +863,21 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
     const point=ownCheckpoint(marker);
     if(!point) return;
     try {
+      // Manual stops and errors need nearby hints too: the saved message may
+      // be unsent or disappear from Messenger search before the next run.
+      if(!neighbors?.length) {
+        const rows=all(root,messageSelector), at=rows.indexOf(marker);
+        const outgoing=[];
+        for(let distance=1;at>=0 && distance<=12 && outgoing.length<2;distance++) {
+          for(const i of [at-distance,at+distance]) {
+            const candidate=rows[i] && resumeTarget(rows[i]);
+            if(candidate && candidate.phrase!==point.phrase && !outgoing.includes(candidate.phrase))
+              outgoing.push(candidate.phrase);
+            if(outgoing.length===2) break;
+          }
+        }
+        neighbors=[...incomingResumeHints(root,marker),...outgoing];
+      }
       const next={...point,state,...(neighbors?.length ? {neighbors} : {})};
       if(protectedPoint===undefined) protectedPoint=(await storage.get(checkpointKey))[checkpointKey] || null;
       if(!force && !checkpointAdvances(protectedPoint,next)) return;
@@ -914,7 +935,7 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
 
           check();
           phase('Other work');
-          const resume={...recycle,timings:Object.fromEntries(timings),url:location.href,title,target,started,deleted,submitted,skipped,
+          const resume={...recycle,scopeCeiling,timings:Object.fromEntries(timings),url:location.href,title,target,started,deleted,submitted,skipped,
             retryMs,retryCount,reloadMs,reloadAt:Date.now(),resumes:(recycle.resumes||0)+1,conversationReloadRetries:0};
           let response;
           for(let attempt=0;attempt<3;attempt++) {
@@ -1233,7 +1254,12 @@ function messageMinute(label) {
   return Number.isFinite(stamp) && stamp>=Date.UTC(2004,0) ? stamp : null;
 }
 function resumeShouldMarkSeen(boundary,marker,deletedBoundary) {
-  return !deletedBoundary && !!(boundary.compareDocumentPosition(marker)&Node.DOCUMENT_POSITION_FOLLOWING);
+  if(deletedBoundary || !(boundary.compareDocumentPosition(marker)&Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+  // Messenger timestamps have minute precision. A later row in the same
+  // minute may not have been processed before the refresh; include it.
+  const at=messageMinute(boundary.getAttribute('aria-label'));
+  const other=messageMinute(marker.getAttribute('aria-label'));
+  return at===null || other===null || at!==other;
 }
 function checkpointAdvances(previous,next) {
   if(!previous?.time) return true;

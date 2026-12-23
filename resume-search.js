@@ -123,7 +123,7 @@ function ownSearchResults(phrase,senderName) {
 
 // Incoming-message hints may use a nickname in search results. They may
 // nominate a row to inspect, but cannot themselves authorize continuation.
-function hintSearchResults(phrase) {
+function hintSearchResults(phrase,wordOnly=false) {
   const selector=buttons+', a[href], [role="link"], [role="option"], [role="listitem"], [tabindex="0"]';
   for(const pane of resumeSearchPanes()) {
     if(!/\b\d+\+? results?\b/i.test((pane.innerText||'')+' '+(pane.textContent||''))) continue;
@@ -131,7 +131,8 @@ function hintSearchResults(phrase) {
     const candidates=visible(pane,selector).filter(el=>{
       if(el.contains(resumeSearchInput()) || el.closest('form') || !enabled(el)) return false;
       const body=withoutResultAge(el.innerText);
-      const score=body.endsWith(' '+normalizeResumeText(phrase)) ? 10000 : snippetOverlap(body,phrase);
+      const score=wordOnly ? (body.toLocaleLowerCase().includes(normalizeResumeText(phrase).toLocaleLowerCase()) ? 1 : 0) :
+        body.endsWith(' '+normalizeResumeText(phrase)) ? 10000 : snippetOverlap(body,phrase);
       if(score) scores.set(el,score);
       return !!score;
     });
@@ -374,7 +375,7 @@ async function selectResumePosition(target,senderName,checkChat,show=()=>{}) {
 
 // Search hints are not checkpoints. Inspect matching results across the
 // sidebar, but only accept the exact saved outgoing message in the chat.
-async function selectNearbyResumePosition(target,query,findResults,checkChat,show=()=>{}) {
+async function selectNearbyResumePosition(target,query,findResults,checkChat,show=()=>{},quick=false) {
   const tried=new WeakSet(), attempts=new Map();
   const deadline=Date.now()+45000;
   let idleSince=Date.now(),lastTop=-1,lastHeight=-1,steps=0;
@@ -396,8 +397,18 @@ async function selectNearbyResumePosition(target,query,findResults,checkChat,sho
         tried.add(candidate);
         if(count>2) continue;
         attempts.set(key,count);
-        const landing=await openResumeResult(candidate,target,checkChat,show,false);
+        const before=resumeViewport(conversation());
+        const landing=await openResumeResult(candidate,target,checkChat,show,false,quick);
         if(landing) return landing;
+        // A nearby result can still locate a checkpoint that was unsent.
+        // Only accept an actual visible bracket around the saved time after
+        // the search jump changed the conversation; a placeholder alone is
+        // not proof that it is the saved message.
+        const root=conversation(), after=root && resumeViewport(root);
+        if(after && (after.root!==before.root || after.key!==before.key)) {
+          const overlap=bracketedCheckpointFallback(root,target);
+          if(overlap && resumeMarkerVisible(overlap.marker,root)) return overlap;
+        }
         idleSince=Date.now();
         continue;
       }
@@ -419,18 +430,18 @@ async function selectNearbyResumePosition(target,query,findResults,checkChat,sho
   throw Object.assign(Error('Nearby search results did not lead to the verified saved message.'),{retrySearch:true});
 }
 
-async function openResumeResult(candidate,target,checkChat,show,allowFallback=true) {
+async function openResumeResult(candidate,target,checkChat,show,allowFallback=true,quick=false) {
   const before=resumeViewport(conversation());
   const partial=!withoutResultAge(candidate.innerText).endsWith(' '+normalizeResumeText(target.phrase));
   show('Checking your matching search result…');
   clickElement(candidate);
-  const deadline=Date.now()+12000;
+  const deadline=Date.now()+(quick?5000:12000);
   let stableKey=null, stableSince=0;
   do {
     checkChat();
     const root=conversation();
     const landing=resumeLanding(root,target,before);
-    if(!landing && partial && Date.now()>deadline-6000) {
+    if(!landing && partial && Date.now()>deadline-(quick?3500:6000)) {
       const nearby=await findNearbyResumeMarker(target,checkChat,show);
       return nearby || (allowFallback && (deletedCheckpointFallback(conversation(),target) || bracketedCheckpointFallback(conversation(),target))) || null;
     }
@@ -470,6 +481,14 @@ function resumeQueries(phrase) {
   return queries;
 }
 async function findResumeMessage(resume) {
+  // The checkpoint may already be mounted even when Messenger's search
+  // index omits it. Check the live conversation before any date or search
+  // jump can move away from the correct position.
+  const root=conversation();
+  if(root && root.getAttribute('aria-label')===resume.title) {
+    const loaded=resumeLanding(root,resume.target,null);
+    if(loaded) return {...loaded,before:null};
+  }
   const queries=resumeQueries(resume.target.phrase);
   if(!queries.length) throw Error('The saved message needs at least two searchable words.');
   // Exact text is most selective. If Messenger omits that row, search a
@@ -613,6 +632,13 @@ async function findResumeByPhrase(resume,neighbor,query,first) {
   checkChat();
   if(neighbor) {
     return selectNearbyResumePosition(resume.target,query,exactResults,checkChat,report);
+  }
+  // When the full saved text is missing from Messenger's index, a distinctive
+  // word can lead to nearby messages from either participant. The result is
+  // only a navigation hint: the saved row or a verified time bracket is still
+  // required before continuing.
+  if(query!==resumeQueries(resume.target.phrase)[0] && query.length>=7) {
+    return selectNearbyResumePosition(resume.target,query,()=>hintSearchResults(query,true),checkChat,report,true);
   }
   return selectResumePosition(resume.target,senderName,()=>{
     checkChat();
