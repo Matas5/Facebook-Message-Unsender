@@ -852,14 +852,14 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
     const time = header.replace(/^(?:Enter,\s*)?Message sent\s+/i,'').replace(/ by You$/i,'');
     return {...phrase,time,nearby:false,fullLabel:marker.getAttribute('aria-label')};
   }
-  async function saveCheckpoint(marker,state) {
+  async function saveCheckpoint(marker,state,neighbors,force=false) {
     if(!storage) return;
     const point=ownCheckpoint(marker);
     if(!point) return;
     try {
-      const next={...point,state};
+      const next={...point,state,...(neighbors?.length ? {neighbors} : {})};
       if(protectedPoint===undefined) protectedPoint=(await storage.get(checkpointKey))[checkpointKey] || null;
-      if(!checkpointAdvances(protectedPoint,next)) return;
+      if(!force && !checkpointAdvances(protectedPoint,next)) return;
       await storage.set({[checkpointKey]:next});
       protectedPoint=next;
     } catch {
@@ -882,14 +882,18 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
     while(true) {
       check();
       const batch = pendingBatch();
+      // Messenger may recycle a mounted node for a different message while
+      // this snapshot is being processed. Keep the original label too.
+      const batchLabels = batch.map(marker=>marker.getAttribute('aria-label'));
       if(one && !batch.length) return 'No sent message detected.';
       let retries=0;
       for(let position=0;position<(one ? Math.min(1,batch.length) : batch.length);position++) {
         const marker=batch[position];
         check();
+        if(!root.contains(marker) || marker.getAttribute('aria-label')!==batchLabels[position])
+          throw Error('A pending message moved or changed while processing. Reload the saved position and review newer messages before continuing.');
         if(!root.contains(marker) || !mine(marker) || !pending(marker)) {
           if(retries) throw Error('Message moved during retry. Check the saved position.');
-          if(!root.contains(marker)) break; // Rebuild the batch after Messenger replaces rows.
           continue;
         }
         // Process a weak checkpoint normally and try the next outgoing
@@ -899,18 +903,19 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           target.day=oldestDate([marker]);
           // Encrypted search can omit the selected row while rendering its
           // neighbors. Use a nearby result to load the original outgoing row.
-          if(path.includes('/e2ee/') || target.phrase.length<22) {
-            const nearby=batch.slice(position+1,position+10).filter(pending)
-              .map(resumeTarget).filter(t=>t && t.phrase!==target.phrase);
-            nearby.sort((a,b)=>Math.min(65,b.phrase.length)-Math.min(65,a.phrase.length));
-            target.neighbors=nearby.filter(t=>t.phrase.length>=12).slice(0,2).map(t=>t.phrase);
-          }
-          await saveCheckpoint(marker,'Next message at automatic refresh');
+          const nearby=batch.slice(position+1,position+10).filter(pending)
+            .map(resumeTarget).filter(t=>t && t.phrase!==target.phrase);
+          nearby.sort((a,b)=>Math.min(65,b.phrase.length)-Math.min(65,a.phrase.length));
+          target.neighbors=[...incomingResumeHints(root,marker),
+            ...nearby.filter(t=>t.phrase.length>=12).slice(0,2).map(t=>t.phrase)];
+          // Persist the point for this refresh even if an earlier run left an
+          // older checkpoint. The popup must identify the target being searched.
+          await saveCheckpoint(marker,'Next message at automatic refresh',target.neighbors,true);
 
           check();
           phase('Other work');
           const resume={...recycle,timings:Object.fromEntries(timings),url:location.href,title,target,started,deleted,submitted,skipped,
-            retryMs,retryCount,reloadMs,reloadAt:Date.now(),resumes:(recycle.resumes||0)+1};
+            retryMs,retryCount,reloadMs,reloadAt:Date.now(),resumes:(recycle.resumes||0)+1,conversationReloadRetries:0};
           let response;
           for(let attempt=0;attempt<3;attempt++) {
             if(attempt) await pause(500*attempt);
@@ -1167,9 +1172,20 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
           return finish(summary()+'\nStopped after 100 verified deletions. Start again manually to continue.');
         }
         report(summary());
+        // Scrolling to a message can mount additional, newer rows while this
+        // batch is being processed. Rebuild from the live index before
+        // choosing another message or a refresh checkpoint.
+        if(verified) {
+          for(let next=position+1;next<batch.length;next++) {
+            if(!root.contains(batch[next]) || batch[next].getAttribute('aria-label')!==batchLabels[next])
+              throw Error('A pending message moved or changed while processing. Reload the saved position and review newer messages before continuing.');
+          }
+          break;
+        }
       }
       check();
       if(one) return summary();
+      if(hasPending()) continue;
       report(summary()+'\nChecking older messages…');
       // The removal cooldown limits the next deletion, not history reads.
       // Let Messenger fetch the next page while the cooldown is running.
@@ -1299,6 +1315,20 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
   reply({status:statusText || 'Ready. Preview opens one menu without removing anything.'});
 });
 
+async function retryConversationReload(error,resume) {
+  if(!resume || !error.conversationLoadTimeout || stopped || location.href!==resume.url ||
+     (resume.conversationReloadRetries||0)>=2) return false;
+  const retry={...resume,conversationReloadRetries:(resume.conversationReloadRetries||0)+1};
+  report('Messenger did not load the conversation. Retrying refresh '+retry.conversationReloadRetries+'/2…');
+  const saved=await resumeRequest('STM_SAVE_RELOAD',{resume:retry});
+  if(!saved?.ok || stopped || location.href!==resume.url) {
+    await resumeRequest('STM_CANCEL_RELOAD').catch(()=>{});
+    throw Error(saved?.error || 'Could not safely retry the conversation refresh.');
+  }
+  await hardRefresh();
+  return true;
+}
+
 async function executeRun(settings, context, resume=null) {
   const {preview,delay,scan,one,fast,countOnly,benchmark,startFromHere,skipMedia,allowBackground}=settings;
   document.addEventListener('keydown',onEscape,true);
@@ -1342,7 +1372,7 @@ async function executeRun(settings, context, resume=null) {
         return;
       }
       const fullLabel=saved.fullLabel || 'Message sent '+saved.time+' by You: '+saved.phrase;
-      const target={fullLabel,day:oldestDate([{getAttribute:()=>fullLabel}]),phrase:fullLabel.split(': ').slice(1).join(': ')};
+      const target={fullLabel,day:oldestDate([{getAttribute:()=>fullLabel}]),phrase:fullLabel.split(': ').slice(1).join(': '),neighbors:saved.neighbors||[]};
       const landing=await findResumeMessage({...context,target,senderName:settings.senderName});
       const current=conversation();
       if(stopped || location.href!==context.url || !current || current.getAttribute('aria-label')!==context.title)
@@ -1375,7 +1405,12 @@ async function executeRun(settings, context, resume=null) {
     text=await run(preview,delay,scan,one,fast,countOnly,benchmark,
       !!resume || startFromHere,settings.recycle ?? resume,marker,settings.stopAtLimit,settings.jumpDate,settings.quickDate,!!(landing?.deletedBoundary || landing?.overlapBoundary));
   } catch(error) {
-    text=resume ? 'Automatic resume stopped. '+error.message+' Use the saved resume point to continue manually.' : error.message;
+    try {
+      if(await retryConversationReload(error,resume)) text=null;
+      else text=resume ? 'Automatic resume stopped. '+error.message+' Use the saved resume point to continue manually.' : error.message;
+    } catch(retryError) {
+      text='Automatic resume stopped. '+retryError.message+' Use the saved resume point to continue manually.';
+    }
   } finally {
     if(clockTimer!==null) clearInterval(clockTimer);
     if(text!==null) {
