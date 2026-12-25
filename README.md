@@ -24,7 +24,7 @@ The extension periodically reloads and resumes from a saved position. **Resume a
 
 ## Observed speed
 
-In my tests, the extension processed approximately **1,470 messages per hour in non-encrypted conversations** and **3,500 per hour in end-to-end encrypted conversations**. Actual speed varies with the conversation, Messenger, and your computer and connection.
+In my tests, the extension processed approximately **1,470 messages per hour in non-encrypted conversations** and **3,500 per hour in end-to-end encrypted conversations**. Actual speed varies with the conversation, Messenger, and your computer and connection. Facebook messenger was built by toddlers so reliability varies between conversations.
 
 ## Statistics and export
 
