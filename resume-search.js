@@ -5,6 +5,7 @@ const normalizeResumeText = text => (text || '').replace(/\s+/g,' ').trim();
 // It is not evidence that the chat changed; the exact title is still required
 // before searching or handing off to the deletion loop.
 const pendingConversationTitle = title => /^Messages in (?:conversation with|chat(?: with)?)\s*$/i.test(title || '');
+const resumeTitleChanged = (title,expected) => !!title && title!==expected && !pendingConversationTitle(title);
 const resumeRequest = (action, data={}) => chrome.runtime.sendMessage({action,...data});
 
 function resumeTarget(marker) {
@@ -36,6 +37,41 @@ function incomingResumeHints(root,marker) {
     }
   }
   return hints;
+}
+
+// Store unique rows on both sides while the checkpoint is still mounted.
+// They prove the position even if Messenger omits the selected row on jump.
+function captureResumeAnchors(root,marker) {
+  const rows=all(root,messageSelector), at=rows.indexOf(marker);
+  if(at<0) return null;
+  const labels=rows.map(row=>normalizeResumeText(row.getAttribute('aria-label')));
+  const gaps=all(root,'[aria-label*="Messages are missing"]');
+  function choose(step) {
+    for(let i=at+step; i>=0 && i<rows.length && Math.abs(i-at)<=20; i+=step) {
+      const label=labels[i], body=label.split(': ').slice(1).join(': ');
+      if(!label || !body || removedText.test(body) || labels.indexOf(label)!==labels.lastIndexOf(label) || messageMinute(label)===null) continue;
+      const older=step<0?rows[i]:marker, newer=step<0?marker:rows[i];
+      if(gaps.some(g=>(older.compareDocumentPosition(g)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+          (g.compareDocumentPosition(newer)&Node.DOCUMENT_POSITION_FOLLOWING))) return null;
+      return label;
+    }
+    return null;
+  }
+  const older=choose(-1), newer=choose(1);
+  return older && newer ? {older,newer} : null;
+}
+
+function anchoredCheckpointFallback(root,target) {
+  if(!root || !target.anchors?.older || !target.anchors?.newer) return null;
+  const rows=all(root,messageSelector);
+  const find=label=>rows.filter(row=>normalizeResumeText(row.getAttribute('aria-label'))===label);
+  const older=find(target.anchors.older), newer=find(target.anchors.newer);
+  if(older.length!==1 || newer.length!==1 || rows.indexOf(older[0])>=rows.indexOf(newer[0])) return null;
+  const gaps=all(root,'[aria-label*="Messages are missing"]');
+  if(gaps.some(g=>(older[0].compareDocumentPosition(g)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+      (g.compareDocumentPosition(newer[0])&Node.DOCUMENT_POSITION_FOLLOWING))) return null;
+  return {marker:newer[0],mode:'verified surrounding messages',anchorBoundary:true,
+    key:'anchors:'+target.anchors.older+'|'+target.anchors.newer};
 }
 
 // A snippet only nominates a result to inspect. It never authorizes
@@ -206,8 +242,9 @@ function resumeLanding(root,target,before) {
   if(!root) return null;
   const marker=verifyResumeMarker(root,target);
   if(marker) return {marker,mode:'exact message',key:'exact:'+marker.getAttribute('aria-label')};
-  // A changed viewport alone cannot identify the intended checkpoint.
-  return null;
+  // Both previously captured neighbors must be present in their original
+  // order, with no explicit missing-history gap between them.
+  return anchoredCheckpointFallback(root,target);
 }
 
 // If the original row is unavailable, an outgoing deleted placeholder at its
@@ -327,9 +364,12 @@ async function selectResumePosition(target,senderName,checkChat,show=()=>{}) {
     if(Date.now()>deadline) throw Object.assign(Error('Could not verify the saved message within 45 seconds. Your position is saved.'),{retrySearch:true});
     if(!query || resumeSearchInput()?.value!==query) throw Error('Conversation search changed.');
     const root=conversation();
-    const loaded=resumeLanding(root,target,null) || deletedCheckpointFallback(root,target) || bracketedCheckpointFallback(root,target);
-    if(loaded) return loaded;
     const matches=ownSearchResults(target.phrase,senderName);
+    const loaded=resumeLanding(root,target,null) || deletedCheckpointFallback(root,target) || bracketedCheckpointFallback(root,target);
+    if(loaded) {
+      const exactHit=matches.some(el=>withoutResultAge(el.innerText).endsWith(' '+normalizeResumeText(target.phrase)));
+      return exactHit && (loaded.deletedBoundary || loaded.overlapBoundary) ? {...loaded,requireCheckpoint:true} : loaded;
+    }
     const candidate=matches.find(el=>!tried.has(el));
     if(candidate) {
       candidate.scrollIntoView({block:'nearest'});
@@ -433,6 +473,14 @@ async function selectNearbyResumePosition(target,query,findResults,checkChat,sho
 async function openResumeResult(candidate,target,checkChat,show,allowFallback=true,quick=false) {
   const before=resumeViewport(conversation());
   const partial=!withoutResultAge(candidate.innerText).endsWith(' '+normalizeResumeText(target.phrase));
+  // When our complete saved text is still a search hit, a deleted placeholder
+  // from that minute does not prove that this particular message was unsent.
+  const fallback=()=>{
+    if(!allowFallback) return null;
+    const root=conversation();
+    const result=deletedCheckpointFallback(root,target) || bracketedCheckpointFallback(root,target);
+    return result && {...result,requireCheckpoint:!partial};
+  };
   show('Checking your matching search result…');
   clickElement(candidate);
   const deadline=Date.now()+(quick?5000:12000);
@@ -443,7 +491,7 @@ async function openResumeResult(candidate,target,checkChat,show,allowFallback=tr
     const landing=resumeLanding(root,target,before);
     if(!landing && partial && Date.now()>deadline-(quick?3500:6000)) {
       const nearby=await findNearbyResumeMarker(target,checkChat,show);
-      return nearby || (allowFallback && (deletedCheckpointFallback(conversation(),target) || bracketedCheckpointFallback(conversation(),target))) || null;
+      return nearby || fallback() || null;
     }
     if(!landing && root && (partial || target.fullLabel) && Date.now()>deadline-9000) {
       // The same reply can occur on different dates. Keep looking when
@@ -452,7 +500,7 @@ async function openResumeResult(candidate,target,checkChat,show,allowFallback=tr
       const other=all(root,'[aria-label$=", Highlighted"]').some(el=>
         normalizeResumeText(el.getAttribute('aria-label')).endsWith(suffix));
       if(allowFallback && (other || (partial && all(root,'[aria-label$=", Highlighted"]').length)))
-        return (allowFallback && (deletedCheckpointFallback(root,target) || bracketedCheckpointFallback(root,target))) || null;
+        return fallback() || null;
     }
     const key=landing ? landing.mode+' '+landing.key : null;
     if(key!==stableKey) { stableKey=key; stableSince=Date.now(); }
@@ -462,7 +510,7 @@ async function openResumeResult(candidate,target,checkChat,show,allowFallback=tr
     }
     await wait(125);
   } while(Date.now()<deadline);
-  return await findNearbyResumeMarker(target,checkChat,show) || (allowFallback && (deletedCheckpointFallback(conversation(),target) || bracketedCheckpointFallback(conversation(),target))) || null;
+  return await findNearbyResumeMarker(target,checkChat,show) || fallback() || null;
 }
 
 // Short queries are navigation hints only. Keep the saved label intact.
@@ -529,7 +577,7 @@ async function findResumeByPhrase(resume,neighbor,query,first) {
   const checkChat = () => {
     if (stopped) throw Error('Stopped by you.');
     const currentTitle=conversation()?.getAttribute('aria-label');
-    if(currentTitle && currentTitle!==resume.title && !pendingConversationTitle(currentTitle)) throw Error('Conversation changed during search.');
+    if(resumeTitleChanged(currentTitle,resume.title)) throw Error('Conversation changed during search.');
     if (location.href!==resume.url) throw Error('The original conversation changed.');
   };
   async function waitFor(find, error, timeout=15000) {
@@ -643,6 +691,7 @@ async function findResumeByPhrase(resume,neighbor,query,first) {
   return selectResumePosition(resume.target,senderName,()=>{
     checkChat();
     const currentTitle=conversation()?.getAttribute('aria-label');
-    if(currentTitle && currentTitle!==resume.title) throw Error('The original conversation changed during selection.');
+    if(resumeTitleChanged(currentTitle,resume.title))
+      throw Error('The original conversation changed during selection.');
   },report);
 }

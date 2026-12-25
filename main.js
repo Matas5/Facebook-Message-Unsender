@@ -391,7 +391,7 @@ function adaptivePace(saved={},enabled=true) {
   };
 }
 
-async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false,benchmark=false,startFromHere=false,recycle=null,resumeMarker=null,stopAtLimit=false,jumpDate=null,quickDate=false,deletedBoundary=false) {
+async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false,benchmark=false,startFromHere=false,recycle=null,resumeMarker=null,stopAtLimit=false,jumpDate=null,quickDate=false,deletedBoundary=false,requiredCheckpoint=null) {
   const path = location.pathname, root = conversation();
   const title = root?.getAttribute('aria-label');
   const check = () => {
@@ -814,7 +814,7 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
     const delays='\n'+retryCount+' retries · '+Math.round(retryMs/1000)+'s retry waits · '+Math.round(reloadMs/1000)+'s reload/search';
     const secondsFor=key=>Math.round(measured(key)/1000)+'s';
     const timingLine=one?'':'\nSubmit waits '+secondsFor(submitPhase)+' · Pacing '+secondsFor('Adaptive pacing')+' · Cooldown '+secondsFor('Batch cooldown');
-    const stats = 'Deleted this session: '+deleted+progress+freshRate+(segmentDeleted>25?pace:'')+delays+timingLine+pacingInfo+overall+'\n'+(submitted-deleted)+' unverified · '+skipped+' skipped · '+loads+' older batches'+loadTime()+'\nOldest date reached: '+(oldestReached || 'unavailable');
+    const stats = 'Deleted this session: '+deleted+progress+(missing.length?'\n'+missing.length+' missing · saved for retry in Resume and history':'')+freshRate+(segmentDeleted>25?pace:'')+delays+timingLine+pacingInfo+overall+'\n'+(submitted-deleted)+' unverified · '+skipped+' skipped · '+loads+' older batches'+loadTime()+'\nOldest date reached: '+(oldestReached || 'unavailable');
     if(path!==location.pathname || !root.isConnected || conversation()!==root) return stats;
     index?.flush();
     const loaded = index ? index.active.size : markers(root).length;
@@ -845,11 +845,118 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
       .sort((a,b)=>a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1)
       : markers(root).filter(pending).reverse();
   };
+  // Messenger can replace row nodes during a redraw without changing the
+  // messages. Rebuild only after every pending label in the old snapshot is
+  // still represented in the live list, including duplicate labels.
+  async function reconcilePending(labels) {
+    for(let attempt=0;attempt<9;attempt++) {
+      check();
+      const live=new Map();
+      for(const row of pendingBatch()) {
+        const label=row.getAttribute('aria-label');
+        live.set(label,(live.get(label)||0)+1);
+      }
+      let complete=true;
+      for(const label of labels) {
+        const n=live.get(label)||0;
+        if(!n) {complete=false;break;}
+        live.set(label,n-1);
+      }
+      if(complete) return true;
+      if(attempt<8) await pause(150);
+    }
+    return false;
+  }
+  async function recoverUnloadedPending(labels) {
+    // A search jump can unload a pending row entirely. Search for the newest
+    // missing identifiable row, then require the entire old snapshot to be
+    // present again before resuming; a nearby boundary alone is not enough.
+    if(!recycle?.senderName || !labels.length) return false;
+    const live=new Map();
+    for(const row of pendingBatch()) {
+      const label=row.getAttribute('aria-label');
+      live.set(label,(live.get(label)||0)+1);
+    }
+    const missing=[];
+    for(const label of labels) {
+      const n=live.get(label)||0;
+      if(n) live.set(label,n-1);
+      else missing.push(label);
+    }
+    const candidates=missing.map(fullLabel=>{
+      const target=resumeTarget({getAttribute:()=>fullLabel});
+      if(!target) return null;
+      target.day=oldestDate([{getAttribute:()=>fullLabel}]);
+      return target.day ? target : null;
+    }).filter(Boolean).slice(0,3);
+    for(const target of candidates) {
+      check();
+      report(summary()+'\nA pending message was unloaded; searching for it before continuing…');
+      try {
+        await findResumeMessage({url:location.href,title,target,senderName:recycle.senderName});
+      } catch(error) {
+        check();
+        continue;
+      }
+      check();
+      if(conversation()!==root || !root.isConnected) return false;
+      if(verifyResumeMarker(root,target) && await reconcilePending(labels)) return true;
+    }
+    return false;
+  }
   const chatId = path.match(/\/t\/([^/]+)\/?$/)?.[1];
   const storage = chatId && !one ? chrome.storage?.local : null;
   const checkpointKey = 'resume:' + chatId;
   let currentMarker = null;
+  const retryKey='stmMissing:'+chatId;
+  const canonicalLabel=value=>normalizeResumeText(value).replace(/^Enter,\s*/i,'');
+  let missing=[];
+  let requiredPending=!!requiredCheckpoint;
+  // Never treat a navigation hit as a removal. Save the original label
+  // separately before either surrounding row can be unsent.
+  async function deferAnchoredCheckpoint(labels) {
+    if(!storage || !requiredPending || !anchoredCheckpointFallback(root,requiredCheckpoint) ||
+       messageMinute(requiredCheckpoint.fullLabel)===null || verifyResumeMarker(root,requiredCheckpoint)) return false;
+    if(await remountRequiredCheckpoint(labels)) return true;
+    await pause(300);
+    if(!await reconcilePending(labels)) throw Error('Pending messages changed during checkpoint recovery.');
+    if(verifyResumeMarker(root,requiredCheckpoint)) return true;
+    if(!anchoredCheckpointFallback(root,requiredCheckpoint)) return false;
+    const key=canonicalLabel(requiredCheckpoint.fullLabel);
+    if(!missing.some(item=>canonicalLabel(item.fullLabel)===key)) {
+      const time=key.split(': ')[0].replace(/^Message sent /i,'').replace(/ by You$/i,'');
+      const updated=[...missing,{...requiredCheckpoint,time}];
+      await storage.set({[retryKey]:updated});
+      missing=updated;
+    }
+    check();
+    if(!anchoredCheckpointFallback(root,requiredCheckpoint) || !await reconcilePending(labels))
+      throw Error('The saved position changed while recording the missing message.');
+    requiredPending=false;
+    report(summary()+'\nSaved the missing message for retry. Continuing from verified neighbors.');
+    return true;
+  }
   let protectedPoint;
+  async function remountRequiredCheckpoint(labels) {
+    const area=scrollParent(root);
+    if(!area || !area.clientHeight) return false;
+    const initial=area.scrollTop;
+    const reversed=getComputedStyle(area).flexDirection==='column-reverse';
+    const extent=Math.max(0,area.scrollHeight-area.clientHeight);
+    const lower=reversed?-extent:0, upper=reversed?0:extent;
+    const step=Math.max(40,Math.floor(area.clientHeight*0.6));
+    report(summary()+'\nReloading nearby chat rows to find the saved message…');
+    for(const delta of [-step,step,-2*step,2*step]) {
+      check();
+      const position=Math.max(lower,Math.min(upper,initial+delta));
+      if(Math.abs(area.scrollTop-position)<1) continue;
+      area.scrollTop=position;
+      await pause(250);
+      if(verifyResumeMarker(root,requiredCheckpoint) && await reconcilePending(labels)) return true;
+    }
+    area.scrollTop=initial;
+    return false;
+  }
   function ownCheckpoint(marker) {
     if(!marker || !root.contains(marker) || !mine(marker)) return null;
     const [header,...body] = marker.getAttribute('aria-label').split(': ');
@@ -859,7 +966,9 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
     return {...phrase,time,nearby:false,fullLabel:marker.getAttribute('aria-label')};
   }
   async function saveCheckpoint(marker,state,neighbors,force=false) {
-    if(!storage) return;
+    // Keep the unresolved checkpoint, even if newer messages are removed
+    // or the run stops while Messenger still has not remounted it.
+    if(!storage || requiredPending) return;
     const point=ownCheckpoint(marker);
     if(!point) return;
     try {
@@ -878,7 +987,8 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
         }
         neighbors=[...incomingResumeHints(root,marker),...outgoing];
       }
-      const next={...point,state,...(neighbors?.length ? {neighbors} : {})};
+      const anchors=captureResumeAnchors(root,marker);
+      const next={...point,state,...(neighbors?.length ? {neighbors} : {}),...(anchors ? {anchors} : {})};
       if(protectedPoint===undefined) protectedPoint=(await storage.get(checkpointKey))[checkpointKey] || null;
       if(!force && !checkpointAdvances(protectedPoint,next)) return;
       await storage.set({[checkpointKey]:next});
@@ -900,28 +1010,58 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
     return fallback;
   }
   try {
+    if(storage) {
+      missing=(await storage.get(retryKey))?.[retryKey] || [];
+      if(startFromHere && !resumeMarker && !requiredPending) {
+        const saved=(await storage.get(checkpointKey))?.[checkpointKey];
+        if(saved?.state==='Next message at automatic refresh' && saved.fullLabel &&
+           anchoredCheckpointFallback(root,saved) && !verifyResumeMarker(root,saved)) {
+          requiredCheckpoint=saved;
+          requiredPending=true;
+        }
+      }
+    }
     while(true) {
       check();
       const batch = pendingBatch();
       // Messenger may recycle a mounted node for a different message while
       // this snapshot is being processed. Keep the original label too.
       const batchLabels = batch.map(marker=>marker.getAttribute('aria-label'));
+      if(requiredPending && await deferAnchoredCheckpoint(batchLabels)) continue;
       if(one && !batch.length) return 'No sent message detected.';
       let retries=0;
       for(let position=0;position<(one ? Math.min(1,batch.length) : batch.length);position++) {
         const marker=batch[position];
         check();
-        if(!root.contains(marker) || marker.getAttribute('aria-label')!==batchLabels[position])
+        if(!root.contains(marker) || marker.getAttribute('aria-label')!==batchLabels[position]) {
+          if(await reconcilePending(batchLabels.slice(position)) || await recoverUnloadedPending(batchLabels.slice(position))) {
+            report(summary()+'\nMessenger redrew messages; rebuilding the pending list…');
+            break;
+          }
           throw Error('A pending message moved or changed while processing. Reload the saved position and review newer messages before continuing.');
+        }
         if(!root.contains(marker) || !mine(marker) || !pending(marker)) {
           if(retries) throw Error('Message moved during retry. Check the saved position.');
           continue;
         }
+        if(requiredPending) {
+          const currentTime=messageMinute(marker.getAttribute('aria-label'));
+          const savedTime=messageMinute(requiredCheckpoint.fullLabel);
+          // Do not advance past an omitted checkpoint merely because its
+          // surrounding messages were enough to find the right position.
+          if(currentTime===null || savedTime===null || currentTime<=savedTime) {
+            if(!verifyResumeMarker(root,requiredCheckpoint)) {
+              if(await remountRequiredCheckpoint(batchLabels.slice(position))) break;
+              throw Error('The saved message is still missing from the loaded chat. Review this position before continuing so it is not skipped.');
+            }
+          }
+        }
         // Process a weak checkpoint normally and try the next outgoing
         // message. Never jump past an unprocessed row to get a better phrase.
-        const target=recycle && segmentDeleted>=refreshAt && resumeTarget(marker);
+        const target=recycle && !requiredPending && segmentDeleted>=refreshAt && resumeTarget(marker);
         if(target && (segmentDeleted>=refreshAt+8 || /[\p{L}\p{M}]{5,}/u.test(checkpointPhrase(target.phrase)?.phrase||''))) {
           target.day=oldestDate([marker]);
+          target.anchors=captureResumeAnchors(root,marker);
           // Encrypted search can omit the selected row while rendering its
           // neighbors. Use a nearby result to load the original outgoing row.
           const nearby=batch.slice(position+1,position+10).filter(pending)
@@ -1170,8 +1310,17 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
         if(verified) pacing.success(retries>0);
         retries=0;
         if (verified) {
+          if(requiredPending && normalizeResumeText(name).replace(/^Enter,\s*/i,'')===normalizeResumeText(requiredCheckpoint.fullLabel).replace(/^Enter,\s*/i,''))
+            requiredPending=false;
           deleted++;
           segmentDeleted++;
+          if(missing.length) {
+            const remaining=missing.filter(item=>canonicalLabel(item.fullLabel)!==canonicalLabel(name));
+            if(remaining.length!==missing.length) {
+              await storage.set({[retryKey]:remaining});
+              missing=remaining;
+            }
+          }
           recent.push(Date.now());
           if(recent.length>26) recent.shift();
           responseTimes.push(clock()-sentAt);
@@ -1197,9 +1346,12 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
         // batch is being processed. Rebuild from the live index before
         // choosing another message or a refresh checkpoint.
         if(verified) {
-          for(let next=position+1;next<batch.length;next++) {
-            if(!root.contains(batch[next]) || batch[next].getAttribute('aria-label')!==batchLabels[next])
+          const moved=batch.slice(position+1).some((row,i)=>
+            !root.contains(row) || row.getAttribute('aria-label')!==batchLabels[position+1+i]);
+          if(moved) {
+            if(!await reconcilePending(batchLabels.slice(position+1)) && !await recoverUnloadedPending(batchLabels.slice(position+1)))
               throw Error('A pending message moved or changed while processing. Reload the saved position and review newer messages before continuing.');
+            report(summary()+'\nMessenger redrew messages; rebuilding the pending list…');
           }
           break;
         }
@@ -1231,6 +1383,8 @@ async function run(preview,delay,scan=false,one=false,fast=false,countOnly=false
       check();
       if(fetched) continue;
       if(!hasPending()) {
+        if(requiredPending)
+          throw Error('The saved message is still missing from the loaded chat. Review this position before continuing so it is not skipped.');
         const remaining = markers(root).reverse().find(el=>pending(el) && ownCheckpoint(el));
         if(remaining) await saveCheckpoint(remaining,'Still present after the run');
 
@@ -1296,7 +1450,7 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
   const jump=msg.action==='JUMP_DATE' || msg.action==='QUICK_DATE';
   if(jump && (!/^\d{4}-\d{2}-\d{2}$/.test(msg.jumpDate) || !Number.isFinite(Date.parse(msg.jumpDate)) ||
       new Date(msg.jumpDate).toISOString().slice(0,10)!==msg.jumpDate)) return reply({status:'Choose a valid date.'});
-  const locate=msg.action==='LOCATE_SAVED' || msg.action==='RELOAD_LOCATE';
+  const locate=msg.action==='LOCATE_MISSING' || msg.action==='LOCATE_SAVED' || msg.action==='RELOAD_LOCATE';
   const scan = locate || jump || benchmark || msg.action==='SCAN';
   const one = msg.action==='ONE';
   const countOnly = msg.action==='COUNT';
@@ -1314,13 +1468,13 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     const startFromHere = msg.startFromHere===true && (countOnly || msg.action==='REMOVE');
     let warning = allowBackground ? '\nThis run will continue when you switch tabs.' : '';
     if(msg.action==='REMOVE' && msg.autoRefresh===true)
-      warning += '\nThe extension will bypass the cache, reload and resume in this chat after 50 verified deletions, at the next searchable message. Deletion resumes only at your exact saved message. Search uses '+senderName+'.';
+      warning += '\nThe extension will bypass the cache, reload and resume in this chat after 50 verified deletions, at the next searchable message. If the message is missing between verified neighbors, it stays on the retry list while deletion continues. Search uses '+senderName+'.';
     if(msg.action==='REMOVE' && msg.stopAtLimit===true) warning += '\nThis run will stop after 100 verified deletions.';
     if (startFromHere) warning += '\nStarting with the messages currently loaded, then continuing into older history.';
     if(!countOnly && !preview && !scan && !confirm(one ? title+warning+'\n\nPermanently unsend only your latest detected sent message for everyone? This cannot be undone.' : title+warning+'\n\nAutomatically scroll through older history and permanently unsend your messages for everyone in this conversation? This cannot be undone.')) return reply({status:'Cancelled.'});
     if(root!==conversation() || msg.url!==location.href) return reply({status:'Chat changed. Try again.'});
     const settings={
-      hardLocate:msg.action==='RELOAD_LOCATE',locate,quickDate:msg.action==='QUICK_DATE',jumpDate:jump?msg.jumpDate:null,senderName,preview,delay:Math.min(300,Math.max(1,Number(msg.delay)||5)),scan,one,
+      missingLabel:msg.action==='LOCATE_MISSING' ? msg.missingLabel : null,hardLocate:msg.action==='RELOAD_LOCATE',locate,quickDate:msg.action==='QUICK_DATE',jumpDate:jump?msg.jumpDate:null,senderName,preview,delay:Math.min(300,Math.max(1,Number(msg.delay)||5)),scan,one,
       fast:msg.fast===true,countOnly,benchmark,startFromHere,
       skipMedia:msg.skipMedia===true && !preview,allowBackground,stopAtLimit:msg.action==='REMOVE' && msg.stopAtLimit===true
     };
@@ -1382,7 +1536,10 @@ async function executeRun(settings, context, resume=null) {
       const id=new URL(context.url).pathname.match(/\/t\/(\d+)\/?$/)?.[1];
       if(!id) throw Error('Open the original chat first.');
       const key='resume:'+id;
-      const saved=(await chrome.storage.local.get(key))[key];
+      const retryKey='stmMissing:'+id;
+      const saved=settings.missingLabel ?
+        ((await chrome.storage.local.get(retryKey))[retryKey] || []).find(item=>item.fullLabel===settings.missingLabel) :
+        (await chrome.storage.local.get(key))[key];
       if(!saved?.time || saved.nearby || !saved.phrase) throw Error('No saved outgoing checkpoint.');
       if(settings.hardLocate && !resume) {
         if(stopped || location.href!==context.url || conversation()!==context.root) throw Error('Lookup cancelled.');
@@ -1398,15 +1555,15 @@ async function executeRun(settings, context, resume=null) {
         return;
       }
       const fullLabel=saved.fullLabel || 'Message sent '+saved.time+' by You: '+saved.phrase;
-      const target={fullLabel,day:oldestDate([{getAttribute:()=>fullLabel}]),phrase:fullLabel.split(': ').slice(1).join(': '),neighbors:saved.neighbors||[]};
+      const target={fullLabel,day:oldestDate([{getAttribute:()=>fullLabel}]),phrase:fullLabel.split(': ').slice(1).join(': '),neighbors:saved.neighbors||[],anchors:saved.anchors};
       const landing=await findResumeMessage({...context,target,senderName:settings.senderName});
       const current=conversation();
       if(stopped || location.href!==context.url || !current || current.getAttribute('aria-label')!==context.title)
         throw Error('Lookup stopped or conversation changed.');
-      const found=landing.deletedBoundary ? deletedCheckpointFallback(current,target)?.marker : landing.overlapBoundary ? bracketedCheckpointFallback(current,target)?.marker : verifyResumeMarker(current,target);
+      const found=landing.deletedBoundary ? deletedCheckpointFallback(current,target)?.marker : landing.overlapBoundary ? bracketedCheckpointFallback(current,target)?.marker : landing.anchorBoundary ? anchoredCheckpointFallback(current,target)?.marker : verifyResumeMarker(current,target);
       if(!found) throw Error('Could not verify the saved message.');
       found.scrollIntoView({block:'center',behavior:'instant'});
-      text=landing.overlapBoundary ? 'Found nearby history after the saved time. Resume will overlap the saved position.\nNo deletions. Messenger may not load every message.' : landing.deletedBoundary ? 'Saved message was deleted. Found its time boundary · '+saved.time+'\nNo deletions. Resume includes all outgoing messages from that minute.' :
+      text=landing.requireCheckpoint ? 'Found nearby history, but the saved search hit is not loaded in the chat. The run must verify it before continuing past it.\nNo deletions.' : landing.anchorBoundary ? 'Saved message missing between verified neighbors. Start from here will retry it and keep it listed if still missing.\nNo deletions.' : landing.overlapBoundary ? 'Found nearby history after the saved time. Resume will overlap the saved position.\nNo deletions. Messenger may not load every message.' : landing.deletedBoundary ? 'Found a deleted-message boundary at the saved time · '+saved.time+'\nNo deletions. Resume includes all outgoing messages from that minute.' :
         'Found your exact message · '+saved.time+'\nNo deletions. Start from here includes nearby newer messages.';
       return;
     }
@@ -1423,13 +1580,13 @@ async function executeRun(settings, context, resume=null) {
       const root=conversation();
       if(!root || root.getAttribute('aria-label')!==resume.title) throw Error('Conversation changed before handoff.');
       // Reacquire from the live DOM. Do not compare stale node identity.
-      const current=landing.deletedBoundary ? deletedCheckpointFallback(root,resume.target) : landing.overlapBoundary ? bracketedCheckpointFallback(root,resume.target) : resumeLanding(root,resume.target,landing.before);
+      const current=landing.deletedBoundary ? deletedCheckpointFallback(root,resume.target) : landing.overlapBoundary ? bracketedCheckpointFallback(root,resume.target) : landing.anchorBoundary ? anchoredCheckpointFallback(root,resume.target) : resumeLanding(root,resume.target,landing.before);
       if(!current) throw Error('Search position was lost before handoff.');
       marker=current.marker;
       report('Starting deletion loop · '+current.mode+'\nDeleted this session: '+(resume.deleted||0));
     }
     text=await run(preview,delay,scan,one,fast,countOnly,benchmark,
-      !!resume || startFromHere,settings.recycle ?? resume,marker,settings.stopAtLimit,settings.jumpDate,settings.quickDate,!!(landing?.deletedBoundary || landing?.overlapBoundary));
+      !!resume || startFromHere,settings.recycle ?? resume,marker,settings.stopAtLimit,settings.jumpDate,settings.quickDate,!!(landing?.deletedBoundary || landing?.overlapBoundary || landing?.anchorBoundary),(landing?.anchorBoundary || landing?.requireCheckpoint) ? resume.target : null);
   } catch(error) {
     try {
       if(await retryConversationReload(error,resume)) text=null;

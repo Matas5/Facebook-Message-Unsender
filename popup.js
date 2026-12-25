@@ -61,7 +61,7 @@ async function send(action) {
       return;
     }
     const ownName=[...new Set(senderName.value.split('\n').map(n=>n.trim()).filter(Boolean))].join(' • ');
-    if((action==='LOCATE_SAVED' || action==='RELOAD_LOCATE' ||
+    if((action==='LOCATE_MISSING' || action==='LOCATE_SAVED' || action==='RELOAD_LOCATE' ||
         (action==='REMOVE' && byId('BatchAction').value==='refresh')) && !ownName) {
       const missing='Enter your name as shown in Messenger search results, one name per line.';
       show(missing);
@@ -72,7 +72,7 @@ async function send(action) {
       return;
     }
     if(['JUMP_DATE','QUICK_DATE'].includes(action) && !byId('JumpDate').reportValidity()) return;
-    const message={action,delay,url,jumpDate:['JUMP_DATE','QUICK_DATE'].includes(action)?byId('JumpDate').value:null,senderName:ownName,background:background.checked,
+    const message={action,delay,url,missingLabel:action==='LOCATE_MISSING'?byId('MissingList').value:null,jumpDate:['JUMP_DATE','QUICK_DATE'].includes(action)?byId('JumpDate').value:null,senderName:ownName,background:background.checked,
       autoRefresh:byId('BatchAction').value==='refresh',stopAtLimit:byId('BatchAction').value==='stop',startFromHere:byId('StartFromHere').checked,
       fast:speed.value==='fast',skipMedia:media.checked && !media.disabled};
     const response=await chrome.tabs.sendMessage(id,message,{frameId:0});
@@ -162,6 +162,15 @@ refreshRuns();
 
 async function showCheckpoint(id) {
   const name='resume:'+id;
+  const retryKey='stmMissing:'+id;
+  function showMissing(items=[]) {
+    const list=byId('MissingList'), previous=list.value;
+    list.replaceChildren(...items.map((item,i)=>new Option((i+1)+' · '+item.time,item.fullLabel)));
+    if(items.some(item=>item.fullLabel===previous)) list.value=previous;
+    byId('Missing').hidden=!items.length;
+  }
+  byId('LocateMissing').onclick=()=>send('LOCATE_MISSING');
+  showMissing((await chrome.storage.local.get(retryKey))[retryKey]);
   const lastKey='stmLastRun:'+id;
   const last=(await chrome.storage.local.get(lastKey))[lastKey];
   if(last) byId('LastRun').textContent='Last deletion run · '+new Date(last.at).toLocaleString()+'\n'+last.reason;
@@ -204,6 +213,7 @@ async function showCheckpoint(id) {
   };
   byId('ForgetCheckpoint').onclick=()=>chrome.storage.local.remove(name);
   chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area==='local' && changes[retryKey]) showMissing(changes[retryKey].newValue);
     if(area==='local' && changes[name]) show(changes[name].newValue);
   });
   show((await chrome.storage.local.get(name))[name]);

@@ -39,6 +39,9 @@ summary{cursor:pointer;padding:9px 0 2px;font-weight:600}
 <small>Permanent after confirmation. Reloads around every 50 removals by default.</small>
 <details><summary>Resume and history</summary>
 <div id="LastRun"></div>
+<section id="Missing" hidden><label>Missing messages <select id="MissingList"></select></label>
+<button id="LocateMissing">Find selected message</button>
+<small>Retried when loaded during a run. Only verified removals clear this list.</small></section>
 <section id="Checkpoint" hidden><strong>Saved position</strong><div id="CheckpointText"></div>
 <button id="LocateSaved">Find saved message</button><button id="ReloadLocate">Reload and find</button>
 <button id="RevealCheckpoint" aria-expanded="false">Reveal last phrase</button>
